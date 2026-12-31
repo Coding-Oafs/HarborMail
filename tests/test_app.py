@@ -4,6 +4,7 @@ import threading
 import unittest
 import urllib.request
 import urllib.error
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest.mock import patch
 
@@ -57,8 +58,38 @@ class AppTests(unittest.TestCase):
             self.assertEqual(caught.exception.code,403)
             caught.exception.close()
     def test_local_ui_assets(self):
-        for path,expected in [('/',b'Harbor Mail'),('/app.js',b'X-Harbor-Token'),('/styles.css',b'--')]:
+        for path,expected in [('/',b'Harbor Mail'),('/app.js',b'X-Harbor-Token'),('/styles.css',b'--'),('/smart.js',b'HarborSmart')]:
             self.assertIn(expected,self.api(path,authorized=False))
+    def test_formatted_detail_boundary(self):
+        self.api('/api/demo',{'enabled':True})
+        self.service.demo_messages['demo-1']['html_raw'] = '<p>Hello</p><script>bad()</script><img src="https://example.test/pixel">'
+        result = self.api('/api/message?id=demo-1')
+        self.assertNotIn('html_raw', result)
+        self.assertNotIn('inline_images', result)
+        self.assertNotIn('script', result['html'])
+        self.assertIn('data-harbor-remote-src', result['html'])
+        self.assertEqual(result['remote_image_count'], 1)
+        self.assertTrue(any(m.get('bulk') for m in self.api('/api/state')['messages']))
+    def test_reader_does_not_wait_for_background_sync(self):
+        self.api('/api/accounts',{'provider':'icloud','email':'tester@example.org','password':'fixture'})
+        ident=self.api('/api/state')['accounts'][0]['id']
+        self.service.sync_one(ident)
+        entered,release=threading.Event(),threading.Event()
+        class SlowSync(FakeProvider):
+            def sync(self):
+                entered.set(); release.wait(5)
+                return super().sync()
+        self.service.adapter_factory=SlowSync
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            sync=pool.submit(self.service.sync_one,ident)
+            try:
+                self.assertTrue(entered.wait(2))
+                reader=pool.submit(self.service.read_message,'live-test')
+                self.assertIn('Hello',reader.result(timeout=2)['body'])
+                self.assertFalse(sync.done())
+            finally:
+                release.set()
+                sync.result(timeout=3)
     def test_demo_isolated(self):
         self.api('/api/demo',{'enabled':True})
         state=self.api('/api/state'); self.assertTrue(state['demo']); self.assertEqual(len(state['accounts']),4)

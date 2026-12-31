@@ -16,11 +16,15 @@ Harbor Mail uses Microsoft Graph and delegated OAuth authorization for Outlook a
 
 Information is used to authenticate accounts, synchronize and display mail, search and organize recent messages, carry out mailbox actions you request, and send mail when you direct the application to do so. Account credentials, tokens, configuration, and cached message summaries are stored locally in an encrypted vault protected by Windows Data Protection API (DPAPI) under your Windows user account. Browser storage may retain appearance preferences and a local session token. The application listens on your computer's loopback interface and uses encrypted connections to external mail providers. Proton Mail is accessed through the locally running Proton Mail Bridge.
 
-Harbor Mail does not include advertising, tracking analytics, or developer-operated cloud storage for your mailbox. The project does not sell your personal information or use your messages for advertising or AI training. Mail and credentials are not uploaded to the project's GitHub repository by the application.
+Recently opened formatted messages may be retained temporarily in browser memory to make switching between messages faster. This short-lived cache is not saved in persistent browser storage or uploaded to any service.
+
+Harbor Mail does not include advertising, tracking analytics, or developer-operated cloud storage for your mailbox. The project does not sell your personal information or use your messages for advertising or AI training. Mail and credentials are not uploaded to the project's GitHub repository by the application. Smart views use local, rule-based classification of message summaries and available provider metadata. The classification does not send messages to an external AI or analytics service. The browser may also retain your message-sort preference.
 
 ## Sharing with other services
 
 Harbor Mail communicates directly with the providers you connect, including Microsoft, Google, Apple, and Proton Mail Bridge, to authenticate and perform the email functions you select. When you send an email, its contents are shared with the sending provider and intended recipients, and may pass through their mail systems. These providers handle data under their own privacy policies. The public documentation site, repository, and any support interactions on GitHub are subject to [GitHub's privacy practices](https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement). The policy webpage itself contains no advertising or third-party analytics scripts.
+
+Formatted email is sanitized and displayed in an isolated viewer. Embedded raster images are received from your mail provider. External HTTPS images remain blocked by default; if you explicitly choose to show them in a message, your browser requests them directly from the servers specified in that email. Those servers may receive your IP address, browser information, and image-specific identifiers that allow the sender to determine when you opened the message. Clicking links can also take you to third-party sites with their own privacy practices.
 
 ## Retention, access, and deletion
 

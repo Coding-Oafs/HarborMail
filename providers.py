@@ -14,6 +14,7 @@ import json
 import re
 import smtplib
 import ssl
+import time
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from email import policy
@@ -22,7 +23,7 @@ from email.parser import BytesParser
 from email.utils import formataddr, formatdate, getaddresses, make_msgid, parsedate_to_datetime
 from html.parser import HTMLParser
 from urllib.error import HTTPError, URLError
-from urllib.parse import quote, urlencode
+from urllib.parse import quote, unquote, urlencode
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 
@@ -63,6 +64,13 @@ LIMITS = {"inbox": 80, "sent": 60, "archive": 60, "trash": 40}
 MAX_MESSAGE = 32 * 1024 * 1024
 MAX_UPLOAD = 20 * 1024 * 1024
 TIMEOUT = 25
+# Display data is smaller than the transport limit. Inline images are included
+# only if referenced by the selected HTML body, with no remote image fetches.
+MAX_HTML = 1024 * 1024
+MAX_INLINE_IMAGE = 4 * 1024 * 1024
+MAX_INLINE_TOTAL = 8 * 1024 * 1024
+MAX_INLINE_COUNT = 32
+RASTER_TYPES = frozenset({"image/png", "image/jpeg", "image/gif", "image/webp"})
 
 
 def _stable(*parts):
@@ -175,7 +183,7 @@ def _html_text(value):
     return re.sub(r"\n[ \t]*\n(?:[ \t]*\n)+", "\n\n", "".join(parser.out)).strip()
 
 
-def _part_text(part):
+def _decoded_text(part):
     if part is None:
         return ""
     try:
@@ -186,7 +194,114 @@ def _part_text(part):
         value = value.decode("utf-8", errors="replace")
     if not isinstance(value, str):
         return ""
-    return _html_text(value) if part.get_content_type() == "text/html" else value
+    return value
+
+
+def _part_text(part):
+    value = _decoded_text(part)
+    return _html_text(value) if part is not None and part.get_content_type() == "text/html" else value
+
+
+def _bounded_html(value):
+    value = value if isinstance(value, str) else ""
+    # Rather than truncate inside a tag/attribute, fall back to plaintext for
+    # unusually large messages. The viewer must sanitize before rendering it.
+    return value if len(value.encode("utf-8", errors="replace")) <= MAX_HTML else ""
+
+
+def normalize_cid(value):
+    """Normalize a MIME Content-ID header or an HTML cid: URI for comparison."""
+    value = unquote(str(value or "").strip())
+    if value[:4].casefold() == "cid:":
+        value = value[4:]
+    return value.strip().strip("<>").strip().casefold()
+
+
+class _InlineReferences(HTMLParser):
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.cids = set()
+
+    def handle_starttag(self, tag, attrs):
+        if tag != "img":
+            return
+        for name, value in attrs:
+            if name == "src" and value and value.strip()[:4].casefold() == "cid:":
+                cid = normalize_cid(value)
+                if cid:
+                    self.cids.add(cid)
+
+
+def _inline_references(html):
+    parser = _InlineReferences()
+    try:
+        parser.feed(html)
+        parser.close()
+    except (ValueError, AssertionError):
+        pass
+    return parser.cids
+
+
+def _raster_type(ctype):
+    return str(ctype or "").split(";", 1)[0].strip().lower()
+
+
+def _raster_data_url(ctype, data):
+    """Require a whitelisted raster MIME type and matching file signature."""
+    ctype = _raster_type(ctype)
+    if ctype not in RASTER_TYPES or not data or len(data) > MAX_INLINE_IMAGE:
+        return None
+    if ctype == "image/png":
+        valid = len(data) >= 33 and data.startswith(b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR")
+    elif ctype == "image/jpeg":
+        valid = len(data) >= 4 and data.startswith(b"\xff\xd8\xff") and data.endswith(b"\xff\xd9")
+    elif ctype == "image/gif":
+        valid = len(data) >= 14 and data[:6] in (b"GIF87a", b"GIF89a") and data[-1:] == b";"
+    else:
+        valid = (len(data) >= 20 and data.startswith(b"RIFF") and data[8:12] == b"WEBP"
+                 and data[12:16] in (b"VP8 ", b"VP8L", b"VP8X")
+                 and int.from_bytes(data[4:8], "little") == len(data) - 8)
+    if not valid:
+        return None
+    return "data:" + ctype + ";base64," + base64.b64encode(data).decode("ascii")
+
+
+class _InlineImages:
+    """Accumulate inline images within per-file, aggregate, and count limits."""
+    def __init__(self, html):
+        self.cids = _inline_references(html)
+        self.images = {}
+        self.total = 0
+
+    def wants(self, cid, ctype, size=0):
+        return (cid in self.cids and cid not in self.images and _raster_type(ctype) in RASTER_TYPES
+                and len(self.images) < MAX_INLINE_COUNT and 0 <= size <= MAX_INLINE_IMAGE
+                and self.total + size <= MAX_INLINE_TOTAL)
+
+    def add(self, cid, ctype, data):
+        if self.wants(cid, ctype, len(data)):
+            uri = _raster_data_url(ctype, data)
+            if uri:
+                self.images[cid] = uri
+                self.total += len(data)
+
+
+def _mime_inline_images(msg, html):
+    selected = _InlineImages(html)
+
+    def visit(part):
+        cid = normalize_cid(part.get("Content-ID"))
+        ctype = part.get_content_type()
+        if selected.wants(cid, ctype):
+            selected.add(cid, ctype, _part_bytes(part))
+        # Ignore descendants of attached .eml or other attached documents.
+        elif part.get_content_disposition() != "attachment" and part.is_multipart() and part.get_content_maintype() == "multipart":
+            for child in part.iter_parts():
+                visit(child)
+
+    if selected.cids:
+        visit(msg)
+    return selected.images
 
 
 def _part_bytes(part):
@@ -220,9 +335,11 @@ def _attachments(msg):
 def _parse_full(raw):
     msg = BytesParser(policy=policy.default).parsebytes(raw)
     body = _part_text(msg.get_body(preferencelist=("plain", "html")))
+    html = _bounded_html(_decoded_text(msg.get_body(preferencelist=("html",))))
     attachments = _attachments(msg)
     return {
         "body": body, "attachments": [{"id": i, "name": n, "size": len(d), "type": t} for i, n, t, d in attachments],
+        "html_raw": html, "inline_images": _mime_inline_images(msg, html),
         "message_id": _header(msg, "Message-ID"), "references": _header(msg, "References"),
         "reply_to": _header(msg, "Reply-To") or _header(msg, "From"),
     }, attachments
@@ -554,7 +671,7 @@ class IMAPAdapter:
                 uids = sorted((x for x in (data[0] or b"").split() if x.isdigit()), key=int)[-LIMITS[role]:] if data else []
                 if not uids:
                     continue
-                query = "(UID FLAGS INTERNALDATE RFC822.SIZE BODY.PEEK[HEADER.FIELDS (DATE FROM TO SUBJECT MESSAGE-ID REFERENCES REPLY-TO CONTENT-TYPE CONTENT-TRANSFER-ENCODING CONTENT-DISPOSITION)] BODY.PEEK[TEXT]<0.1536>)"
+                query = "(UID FLAGS INTERNALDATE RFC822.SIZE BODY.PEEK[HEADER.FIELDS (DATE FROM TO SUBJECT MESSAGE-ID REFERENCES REPLY-TO CONTENT-TYPE CONTENT-TRANSFER-ENCODING CONTENT-DISPOSITION IMPORTANCE X-PRIORITY PRIORITY LIST-ID LIST-UNSUBSCRIBE PRECEDENCE)] BODY.PEEK[TEXT]<0.1536>)"
                 rows = _require_ok(conn.uid("FETCH", b",".join(uids), query), "Could not fetch message summaries.")
                 for entry in _fetch_records(rows):
                     meta = entry["meta"]
@@ -581,6 +698,8 @@ class IMAPAdapter:
                         "to": _header(parsed, "To"), "subject": _header(parsed, "Subject") or "(No subject)",
                         "snippet": _snippet(header, _find_literal(entry, "text")), "date": _utc(date),
                         "read": b"\\seen" in flagset, "starred": b"\\flagged" in flagset,
+                        "important": (_header(parsed, "Importance").lower().strip() == "high" or _header(parsed, "Priority").lower().strip() in {"urgent", "high"} or _header(parsed, "X-Priority").strip()[:1] in {"1", "2"}),
+                        "bulk": bool(_header(parsed, "List-ID") or _header(parsed, "List-Unsubscribe") or _header(parsed, "Precedence").strip().lower() in {"bulk", "list", "junk"}),
                         "has_attachments": content_type in {"multipart/mixed", "multipart/related"} or parsed.get_content_disposition() == "attachment" or bool(parsed.get_filename()),
                         "_mailbox": mailbox, "_uid": str(uid), "_uidvalidity": version, "_size": _match_int(meta, b"RFC822.SIZE"),
                         "_message_id": _header(parsed, "Message-ID"), "_references": _header(parsed, "References"),
@@ -718,12 +837,12 @@ class GraphAdapter:
         if not self.token:
             raise ProviderAuthError("Reconnect Outlook to obtain an access token.")
 
-    def _request(self, path, method="GET", payload=None, binary=False):
+    def _request(self, path, method="GET", payload=None, binary=False, body_type="text", timeout=TIMEOUT):
         # All paths passed here are relative to this fixed Graph origin; the app
         # never follows nextLink URLs or user-supplied URLs with a bearer token.
         if not path.startswith("/") or path.startswith("//"):
             raise ProviderError("Invalid Outlook request.")
-        headers = {"Authorization": "Bearer " + self.token, "Prefer": 'IdType="ImmutableId", outlook.body-content-type="text"'}
+        headers = {"Authorization": "Bearer " + self.token, "Prefer": 'IdType="ImmutableId", outlook.body-content-type="' + ("html" if body_type == "html" else "text") + '"'}
         data = None
         if payload is not None:
             data = json.dumps(payload).encode("utf-8")
@@ -732,7 +851,7 @@ class GraphAdapter:
             data = b""
         try:
             request = Request(self.ENDPOINT + path, data=data, headers=headers, method=method)
-            with build_opener(_NoRedirect()).open(request, timeout=TIMEOUT) as response:
+            with build_opener(_NoRedirect()).open(request, timeout=timeout) as response:
                 raw = response.read(MAX_MESSAGE + 1)
             if len(raw) > MAX_MESSAGE:
                 raise ProviderError("This Outlook download exceeds the 32 MB limit.")
@@ -758,7 +877,7 @@ class GraphAdapter:
 
     def sync(self):
         result = []
-        select = "id,from,toRecipients,subject,bodyPreview,receivedDateTime,sentDateTime,isRead,flag,hasAttachments,internetMessageId,replyTo"
+        select = "id,from,toRecipients,subject,bodyPreview,receivedDateTime,sentDateTime,isRead,flag,hasAttachments,internetMessageId,replyTo,importance"
         for role, folder in self.FOLDERS.items():
             query = urlencode({"$top": LIMITS[role], "$orderby": "receivedDateTime desc", "$select": select})
             try:
@@ -782,25 +901,70 @@ class GraphAdapter:
                     "subject": msg.get("subject") or "(No subject)", "snippet": msg.get("bodyPreview") or "",
                     "date": msg.get("sentDateTime" if role == "sent" else "receivedDateTime") or msg.get("receivedDateTime") or "1970-01-01T00:00:00Z",
                     "read": bool(msg.get("isRead")), "starred": (msg.get("flag") or {}).get("flagStatus") == "flagged",
+                    "important": msg.get("importance") == "high",
+                    "bulk": False,
                     "has_attachments": bool(msg.get("hasAttachments")), "_graph_id": g_id,
                     "_message_id": msg.get("internetMessageId") or "", "_reply_to": replies or formataddr((name, addr)),
                 })
         return result
 
-    def _attachment_rows(self, path):
-        query = urlencode({"$top": 100, "$select": "id,name,contentType,size,isInline"})
-        return self._request(path + "/attachments?" + query).get("value", [])
+    def _attachment_rows(self, path, include_cid=False, timeout=TIMEOUT):
+        fields = "id,name,contentType,size,isInline"
+        if include_cid:
+            # Some Graph deployments reject selecting subclass-only fields.
+            try:
+                query = urlencode({"$top": 100, "$select": fields + ",contentId"})
+                return self._request(path + "/attachments?" + query, timeout=timeout).get("value", [])
+            except ProviderError as error:
+                if "HTTP 400" not in str(error):
+                    raise
+        query = urlencode({"$top": 100, "$select": fields})
+        return self._request(path + "/attachments?" + query, timeout=timeout).get("value", [])
 
     def read(self, message):
         path = self._message_path(message)
         query = urlencode({"$select": "body,internetMessageId,replyTo,from,hasAttachments"})
-        msg = self._request(path + "?" + query)
+        msg = self._request(path + "?" + query, body_type="html")
         body = msg.get("body") or {}
         text = body.get("content") or ""
+        html = ""
         if str(body.get("contentType", "")).lower() == "html":
+            html = _bounded_html(text)
             text = _html_text(text)
-        rows = self._attachment_rows(path) if msg.get("hasAttachments") else []
+        selected = _InlineImages(html)
+        rows = []
+        attachments_error = ""
+        inline_deadline = time.monotonic() + 12
+        if msg.get("hasAttachments") or selected.cids:
+            try:
+                rows = self._attachment_rows(path, include_cid=bool(selected.cids), timeout=6)
+            except ProviderError:
+                attachments_error = "Some attachments or embedded images could not load. Reopen the message to retry."
+        for a in rows[:MAX_INLINE_COUNT]:
+            if time.monotonic() >= inline_deadline:
+                attachments_error = "Some embedded images could not load in time."
+                break
+            if not selected.cids or not a.get("id") or _raster_type(a.get("contentType")) not in RASTER_TYPES:
+                continue
+            size = a.get("size") or 0
+            if not isinstance(size, int) or not 0 <= size <= MAX_INLINE_IMAGE:
+                continue
+            attachment_path = path + "/attachments/" + quote(a["id"], safe="")
+            cid = normalize_cid(a.get("contentId"))
+            try:
+                if not cid and a.get("isInline"):
+                    meta = self._request(attachment_path, timeout=max(0.5, min(5, inline_deadline-time.monotonic())))
+                    cid = normalize_cid(meta.get("contentId"))
+                if selected.wants(cid, a.get("contentType"), size):
+                    data = self._request(attachment_path + "/$value", binary=True, timeout=max(0.5, min(5, inline_deadline-time.monotonic())))
+                    selected.add(cid, a.get("contentType"), data)
+            except ProviderError:
+                # A missing inline image should not prevent reading the message.
+                attachments_error = "Some embedded images could not load."
+                continue
         return {"body": text, "attachments": [{"id": a.get("id", ""), "name": _filename(a.get("name")), "size": a.get("size") or 0, "type": a.get("contentType") or "application/octet-stream"} for a in rows],
+                "html_raw": html, "inline_images": selected.images,
+                "attachments_error": attachments_error,
                 "message_id": msg.get("internetMessageId") or "", "references": "",
                 "reply_to": ", ".join(formataddr(_graph_addr(x)) for x in msg.get("replyTo", [])) or formataddr(_graph_addr(msg.get("from")))}
 

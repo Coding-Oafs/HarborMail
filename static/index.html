@@ -7,6 +7,7 @@
   <meta name="referrer" content="no-referrer">
   <title>Harbor Mail — Your inbox, together</title>
   <link rel="stylesheet" href="/styles.css">
+  <script src="/smart.js" defer></script>
   <script src="/app.js" defer></script>
 </head>
 <body>
@@ -60,6 +61,14 @@
         <button data-folder="archive" class="folder"><svg><use href="#i-archive"/></svg><span>Archive</span></button>
         <button data-folder="trash" class="folder"><svg><use href="#i-trash"/></svg><span>Trash</span></button>
       </nav>
+      <div class="nav-title smart-title">SMART VIEWS</div>
+      <nav class="folder-list smart-views" aria-label="Smart views">
+        <button data-folder="focus" class="folder" title="Starred, important, actionable and unread direct mail"><span class="smart-symbol priority">◆</span><span>Priority inbox</span><span class="counter smart-count"></span></button>
+        <button data-folder="action" class="folder" title="Messages that appear to need a reply or follow-up"><span class="smart-symbol action">!</span><span>Action needed</span><span class="counter smart-count"></span></button>
+        <button data-folder="receipts" class="folder"><span class="smart-symbol receipt">▤</span><span>Receipts &amp; orders</span><span class="counter smart-count"></span></button>
+        <button data-folder="newsletters" class="folder"><span class="smart-symbol newsletter">≡</span><span>Newsletters</span><span class="counter smart-count"></span></button>
+        <button data-folder="attachments" class="folder"><svg><use href="#i-clip"/></svg><span>With attachments</span><span class="counter smart-count"></span></button>
+      </nav>
       <div class="nav-title account-title">ACCOUNTS <button class="bare small" id="addAccountSide" title="Add account" aria-label="Add account"><svg><use href="#i-plus"/></svg></button></div>
       <div id="accountList" class="account-list"></div>
       <button id="emptyAdd" class="add-account"><svg><use href="#i-plus"/></svg> Connect an account</button>
@@ -76,7 +85,7 @@
         <div class="section-kicker" id="accountContext">ALL ACCOUNTS</div>
         <div class="list-heading"><h1 id="folderTitle">Unified inbox</h1><span id="resultCount" class="message-count"></span></div>
         <div class="search-field"><svg><use href="#i-search"/></svg><input id="search" type="search" aria-label="Search messages" placeholder="Search emails…" autocomplete="off"><button class="bare clear-search" id="clearSearch" title="Clear search" aria-label="Clear search" hidden><svg><use href="#i-close"/></svg></button></div>
-        <div class="list-filter"><div class="filter-group"><button class="filter active" id="filterAll" data-filter="all">All</button><button class="filter" id="filterUnread" data-filter="unread">Unread</button></div><button class="bare sort" id="sort" title="Reverse date order"><svg><use href="#i-sort"/></svg><span>Newest</span></button></div>
+        <div class="list-filter"><div class="filter-group"><button class="filter active" id="filterAll" data-filter="all">All</button><button class="filter" id="filterUnread" data-filter="unread">Unread</button></div><label class="sort-label"><svg><use href="#i-sort"/></svg><select id="sort" aria-label="Sort messages"><option value="newest">Newest</option><option value="priority">Priority first</option><option value="oldest">Oldest</option></select></label></div>
       </div>
       <div class="message-list" id="messages" role="list" aria-live="polite"></div>
     </section>
@@ -109,6 +118,9 @@
             <time id="readerDate"></time>
           </div>
           <div id="readerAttachments" class="attachment-list" hidden></div>
+          <div id="readerLoadStatus" class="reader-load-status" role="status" hidden><span id="readerLoadText"></span><button type="button" id="retryMessage" class="secondary" hidden>Retry message</button></div>
+          <div id="readingOptions" class="reading-options" hidden><span id="readerFormatNote"></span><button type="button" id="togglePlain" class="secondary">Plain text</button></div>
+          <div id="remoteImages" class="remote-images" hidden><div><strong id="remoteImageTitle">External images blocked</strong><span id="remoteImageNote">Loading images may let the sender know you opened this email.</span></div><button type="button" id="toggleImages" class="secondary">Show images</button></div>
           <div id="readerBody" class="message-body"></div>
           <div class="reply-footer" id="replyFooter"><button class="secondary" id="replyFooterButton"><svg><use href="#i-reply"/></svg> Reply to sender</button></div>
         </div>

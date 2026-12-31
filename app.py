@@ -21,11 +21,12 @@ from pathlib import Path
 from oauth import AuthManager, OAuthError, refresh
 from vault import Vault
 from providers import ProviderError, ProviderAuthError, normalize_gmail_app_password
+from email_render import sanitize_email
 
 ROOT = Path(__file__).resolve().parent
 SYNC_INTERVAL = 45
 ACCOUNT_PUBLIC = ('id','provider','email','label','auth','status','last_sync','error')
-MESSAGE_PUBLIC = ('id','account_id','folder','sender','sender_email','to','subject','snippet','date','read','starred','has_attachments')
+MESSAGE_PUBLIC = ('id','account_id','folder','sender','sender_email','to','subject','snippet','date','read','starred','has_attachments','important','bulk')
 PROVIDERS = {'gmail':'Gmail','icloud':'iCloud','outlook':'Outlook','proton':'Proton Mail'}
 MAX_API = 24 * 1024 * 1024
 MAX_ATTACHMENT_BYTES = 12 * 1024 * 1024
@@ -135,9 +136,17 @@ def demo_data():
         ('gmail','Lakeside Library','library@example.com','Your reservation is ready','Your book reservation is ready for pickup. We hope to see you soon!',True,False),
         ('icloud','Casey','casey@example.com','Photos from the weekend','It was so good seeing everyone! Let’s do it again soon.',True,False),
     ]
+    seeds.extend([
+        ('gmail','Trail Supply','orders@example.com','Order confirmation | Your receipt','Thanks for your order. Your receipt is ready.',False,False),
+        ('outlook','Morgan Park','morgan@example.com','Action required: Confirm the meeting by Friday','Please confirm your availability by Friday afternoon.',False,False),
+    ])
     messages = {}
     for i,(p,s,e,sub,b,read,star) in enumerate(seeds):
         item = {'id':'demo-'+str(i),'account_id':'sample-'+p,'folder':'inbox','sender':s,'sender_email':e,'to':next(a['email'] for a in accounts if a['provider']==p),'subject':sub,'snippet':b.replace('\n',' ')[:155],'body':b,'date':(dt.datetime.now(dt.timezone.utc)-dt.timedelta(hours=i*5+1)).isoformat(),'read':read,'starred':star,'has_attachments':False,'attachments':[]}
+        item['important'] = i in (0, 8)
+        item['bulk'] = i == 1
+        if i == 1:
+            item['html_raw'] = '<div style="font-family:Arial;background-color:#edf7f5;padding:24px;border-radius:12px"><img src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAEgAAAAWCAIAAADsC02XAAAAQElEQVR42u3PMQ0AIAwAsNlAGz8vjjhxNAG8qMDEHpImNdBoY5boe5XIe0qEmJiYmJiYmJiYmJiYmJiYmNg/sQcbVK1ng/FcYwAAAABJRU5ErkJggg==" width="360" alt="Sample embedded color banner"><h1 style="color:#176967">A little weekend inspiration</h1><p>Here are a few ideas to make your weekend more creative.</p><table width="100%" cellpadding="12"><tr><td bgcolor="#ffffff"><b>01 · Make something</b><p>Try a new recipe or a short creative project.</p></td></tr><tr><td bgcolor="#ffffff"><b>02 · Get outside</b><p>Take the scenic route on your next walk.</p></td></tr></table><p>Have a wonderful weekend!</p></div>'
         messages[item['id']] = item
     return accounts,messages
 
@@ -151,6 +160,8 @@ class MailService:
         self.adapter_factory = adapter_factory
         self.status = {}
         self.account_locks = {}
+        self.auth_locks = {}
+        self.reader_limits = {}
         self.auth_paused = set()
         self.demo_accounts,self.demo_messages = demo_data()
         self.auth = AuthManager(self.add_account)
@@ -163,7 +174,7 @@ class MailService:
         account = copy.deepcopy(account)
         reconnect = account.pop('_reconnect', False)
         id = account['id']
-        with self.lock_for(id):
+        with self.lock_for(id), self.auth_lock_for(id):
             with self.vault.lock:
                 accounts = self.vault.data['accounts']
                 previous = accounts.get(id)
@@ -209,15 +220,27 @@ class MailService:
         with self.vault.lock:
             return self.account_locks.setdefault(id,threading.RLock())
 
-    def adapter(self,id):
+    def auth_lock_for(self,id):
         with self.vault.lock:
-            account = copy.deepcopy(self.vault.data['accounts'].get(id))
-        if not account: raise UserError('Account has been removed.')
-        if refresh(account):
+            return self.auth_locks.setdefault(id,threading.RLock())
+
+    def reader_limit_for(self,id):
+        with self.vault.lock:
+            return self.reader_limits.setdefault(id,threading.BoundedSemaphore(2))
+
+    def adapter(self,id):
+        # Only token refresh is serialized across readers and sync. Each adapter
+        # uses its own provider connection; foreground reads must not wait on a
+        # complete multi-folder sync, while writes remain serialized with sync.
+        with self.auth_lock_for(id):
             with self.vault.lock:
-                if id not in self.vault.data['accounts']: raise UserError('Account has been removed.')
-                self.vault.data['accounts'][id].update(account)
-                self.vault.save()
+                account = copy.deepcopy(self.vault.data['accounts'].get(id))
+            if not account: raise UserError('Account has been removed.')
+            if refresh(account):
+                with self.vault.lock:
+                    if id not in self.vault.data['accounts']: raise UserError('Account has been removed.')
+                    self.vault.data['accounts'][id].update(account)
+                    self.vault.save()
         return self.adapter_factory(account)
 
     def sync_one(self,id):
@@ -278,9 +301,26 @@ class MailService:
 
     def read_message(self,id):
         msg = self.find(id)
-        if id.startswith('demo-'): return msg
-        with self.lock_for(msg['account_id']):
-            detail = self.adapter(msg['account_id']).read(msg)
+        if id.startswith('demo-'):
+            detail = msg
+        else:
+            account_id = msg['account_id']
+            gate = self.reader_limit_for(account_id)
+            if not gate.acquire(timeout=8):
+                raise ProviderError('This mailbox is busy loading other messages. Please retry in a moment.')
+            try:
+                with self.vault.lock:
+                    if account_id in self.auth_paused:
+                        raise ProviderAuthError('This account needs attention. Refresh or reconnect it before loading messages.')
+                detail = self.adapter(account_id).read(msg)
+                with self.vault.lock:
+                    if account_id not in self.vault.data['accounts'] or self.vault.data['demo']:
+                        raise UserError('This message is no longer in the active workspace.')
+            finally:
+                gate.release()
+        raw = detail.pop('html_raw', '')
+        images = detail.pop('inline_images', {})
+        detail['html'], detail['remote_image_count'] = sanitize_email(raw, images)
         return {**public_dict(msg,MESSAGE_PUBLIC),**detail}
 
     def action(self,id,action,value):
@@ -345,7 +385,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header('X-Content-Type-Options','nosniff')
         self.send_header('Referrer-Policy','no-referrer')
         self.send_header('X-Frame-Options','DENY')
-        self.send_header('Content-Security-Policy',"default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
+        self.send_header('Content-Security-Policy',"default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; connect-src 'self'; frame-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
 
     def respond(self,status,body,ctype='application/json; charset=utf-8',extra=None):
         if not isinstance(body,bytes): body=json.dumps(body,ensure_ascii=False).encode('utf-8')
@@ -380,7 +420,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.respond(200,page.encode(),'text/html; charset=utf-8')
         if not path.startswith('/api/'):
             if method!='GET': return self.respond(405,{'error':'Method not allowed.'})
-            files={'/':'index.html','/index.html':'index.html','/styles.css':'styles.css','/app.js':'app.js'}
+            files={'/':'index.html','/index.html':'index.html','/styles.css':'styles.css','/app.js':'app.js','/smart.js':'smart.js'}
             if path not in files: return self.respond(404,{'error':'Not found.'})
             file=ROOT/'static'/files[path]
             return self.respond(200,file.read_bytes(),(mimetypes.guess_type(file)[0] or 'application/octet-stream')+'; charset=utf-8')

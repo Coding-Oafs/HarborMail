@@ -2,10 +2,15 @@
 const $ = id => document.getElementById(id);
 const providerTitles = {gmail:"Gmail", icloud:"iCloud", outlook:"Outlook", proton:"Proton"};
 const providerLetters = {gmail:"G", icloud:"i", outlook:"O", proton:"P"};
-const folderTitles = {inbox:"Unified inbox", unread:"Unread", starred:"Starred", sent:"Sent", archive:"Archive", trash:"Trash"};
+const smart = window.HarborSmart;
+const folderTitles = {inbox:"Unified inbox", unread:"Unread", starred:"Starred", sent:"Sent", archive:"Archive", trash:"Trash", ...smart.labels};
 const state = {accounts:[],messages:[],demo:false,last_sync:null};
 let selectedAccount="",folder="inbox",filter="all",query="",order="newest";
 let selectedId="",detail=null,loadingDetail=false,readSequence=0;
+let readController=null,readSlow=false;
+const recentDetails=new Map();
+let readerView={record:null,plain:false,remote:false,rendered:null};
+try{const saved=localStorage.getItem("harbor-sort");if(["newest","priority","oldest"].includes(saved))order=saved}catch(_){}
 let refreshPromise=null,toastTimer=null,replyId="",composeFiles=[];
 let currentProvider="gmail",pendingAuth=null,authTimer=null,connected=false,reconnectId="";
 let token="";
@@ -67,11 +72,11 @@ function setBusy(element,value){element.disabled=value;element.classList.toggle(
 async function api(path,options={}){
   if(!token)throw new Error("Open Harbor Mail from its local launcher to start an authorized session.");
   const headers={"X-Harbor-Token":token};
-  const req={method:options.method||"GET",headers,cache:"no-store",credentials:"same-origin"};
+  const req={method:options.method||"GET",headers,cache:"no-store",credentials:"same-origin",signal:options.signal};
   if(options.body!==undefined){headers["Content-Type"]="application/json";req.body=JSON.stringify(options.body)}
   const res=await fetch(path,req);if(res.ok&&options.blob)return res.blob();
   let data;try{data=await res.json()}catch(_){throw new Error(res.ok?"The local service returned an unexpected response.":"The local service could not complete that request.")}
-  if(!res.ok||data?.ok===false)throw new Error(data?.error||"Request failed ("+res.status+").");
+  if(!res.ok||data?.ok===false){const err=new Error(data?.error||"Request failed ("+res.status+").");err.status=res.status;throw err}
   return data;
 }
 function chooseTheme(name){
@@ -85,8 +90,8 @@ chooseTheme(savedTheme());
 matchMedia("(prefers-color-scheme: dark)").addEventListener("change",()=>{if(savedTheme()==="auto")chooseTheme("auto")});
 document.querySelectorAll("[data-theme-choice]").forEach(b=>b.addEventListener("click",()=>chooseTheme(b.dataset.themeChoice)));
 function closeMobileMenu(){document.body.classList.remove("sidebar-open");$("mobileBackdrop").hidden=true}
-function selectFolder(next){folder=next;selectedAccount="";filter="all";query="";$("search").value="";closeMobileMenu();renderAll(true)}
-function selectAccount(id){selectedAccount=selectedAccount===id?"":id;folder="inbox";filter="all";query="";$("search").value="";closeMobileMenu();renderAll(true)}
+function selectFolder(next){folder=next;if(!smart.isSmart(next))selectedAccount="";if(next==="focus")order="priority";filter="all";query="";$("search").value="";closeMobileMenu();renderAll(true)}
+function selectAccount(id){selectedAccount=selectedAccount===id?"":id;if(!smart.isSmart(folder))folder="inbox";filter="all";query="";$("search").value="";closeMobileMenu();renderAll(true)}
 function setStatus(message,kind=""){const n=$("connection");n.className="connection "+kind;n.lastElementChild.textContent=message;n.title=message}
 function renderStatus(){
   $("demoTop").hidden=!state.demo;
@@ -101,8 +106,12 @@ function renderStatus(){
 }
 function renderSidebar(){
   document.querySelectorAll("[data-folder]").forEach(b=>{
-    const active=!selectedAccount&&b.dataset.folder===folder;
+    const active=(!selectedAccount||smart.isSmart(folder))&&b.dataset.folder===folder;
     b.classList.toggle("active",active);b.setAttribute("aria-current",active?"page":"false");
+    if(smart.isSmart(b.dataset.folder)){
+      const count=state.messages.filter(m=>(!selectedAccount||m.account_id===selectedAccount)&&smart.matches(m,b.dataset.folder)).length;
+      b.querySelector(".smart-count").textContent=count?String(count):"";
+    }
   });
   const unread=state.messages.filter(m=>m.folder==="inbox"&&!m.read).length;
   const starred=state.messages.filter(m=>m.starred&&m.folder!=="trash").length;
@@ -122,12 +131,12 @@ function renderSidebar(){
 function filteredMessages(){
   let out=state.messages.filter(m=>!selectedAccount||m.account_id===selectedAccount);
   if(folder==="unread")out=out.filter(m=>m.folder==="inbox"&&!m.read);
-  else if(folder==="starred")out=out.filter(m=>m.starred&&m.folder!=="trash");else out=out.filter(m=>m.folder===folder);
+  else if(folder==="starred")out=out.filter(m=>m.starred&&m.folder!=="trash");else if(smart.isSmart(folder))out=out.filter(m=>smart.matches(m,folder));else out=out.filter(m=>m.folder===folder);
   if(filter==="unread")out=out.filter(m=>!m.read);
   if(query){
     const q=query.toLowerCase();out=out.filter(m=>[m.sender,m.sender_email,m.subject,m.snippet,address(m.to),getAccount(m.account_id)?.email,accountName(getAccount(m.account_id))].some(x=>String(x||"").toLowerCase().includes(q)));
   }
-  const direction=order==="newest"?-1:1;return out.sort((a,b)=>((Date.parse(a.date)||0)-(Date.parse(b.date)||0))*direction);
+  return out.sort((a,b)=>smart.compare(a,b,order));
 }
 function renderMessages(resetScroll=false){
   const list=$("messages"),scroll=resetScroll?0:list.scrollTop,account=getAccount(selectedAccount);
@@ -135,7 +144,7 @@ function renderMessages(resetScroll=false){
   $("folderTitle").textContent=account&&folder==="inbox"?"Inbox":folderTitles[folder]||"Inbox";
   $("filterAll").classList.toggle("active",filter==="all");$("filterUnread").classList.toggle("active",filter==="unread");
   $("filterAll").setAttribute("aria-pressed",String(filter==="all"));$("filterUnread").setAttribute("aria-pressed",String(filter==="unread"));
-  $("clearSearch").hidden=!query;$("sort").lastElementChild.textContent=order==="newest"?"Newest":"Oldest";
+  $("clearSearch").hidden=!query;$("sort").value=order;
   const messages=filteredMessages();$("resultCount").textContent=messages.length+(messages.length===1?" message":" messages");list.replaceChildren();
   if(!messages.length){
     const empty=el("div","mail-list-empty");empty.append(icon(query?"search":"inbox"));
@@ -149,6 +158,8 @@ function renderMessages(resetScroll=false){
   const frag=document.createDocumentFragment();
   for(const m of messages){
     const a=getAccount(m.account_id),row=el("article","message-row"+(!m.read?" unread":"")+(m.id===selectedId?" selected":""));
+    const classification=m.folder==="inbox"?smart.badge(m):null;
+    if(classification)row.classList.add("smart-"+classification.kind);
     row.setAttribute("role","listitem");row.tabIndex=0;row.setAttribute("aria-label",(m.read?"":"Unread, ")+(m.sender||m.sender_email||"Sender")+", "+(m.subject||"No subject"));
     const head=el("div","message-head");
     const sender=m.folder==="sent"?(address(m.to)||m.sender||m.sender_email||"Recipient"):(m.sender||m.sender_email||"Unknown sender");
@@ -159,21 +170,51 @@ function renderMessages(resetScroll=false){
     if(m.has_attachments){const paper=icon("clip");paper.setAttribute("aria-label","Attachment");actions.append(paper)}
     const star=button("star-small"+(m.starred?" active":""),m.starred?"Remove star":"Star message","star",e=>{e.stopPropagation();doAction(m.id,"star",!m.starred)});
     star.setAttribute("aria-pressed",String(!!m.starred));actions.append(star);meta.append(tag,actions);
-    row.append(head,el("div","message-subject",m.subject||"(No subject)"),el("div","message-snippet",m.snippet||"Open message"),meta);
+    row.append(head,el("div","message-subject",m.subject||"(No subject)"),el("div","message-snippet",m.snippet||"Open message"));
+    if(classification){const badge=el("span","smart-badge "+classification.kind,classification.label);badge.title="Suggested category based on message information";row.append(badge)}
+    row.append(meta);
     row.addEventListener("click",()=>openMessage(m.id));row.addEventListener("keydown",e=>{if((e.key==="Enter"||e.key===" ")&&e.target===row){e.preventDefault();openMessage(m.id)}});
     frag.append(row);
   }
   list.append(frag);list.scrollTop=scroll;
 }
+function renderMessageBody(m,record){
+  const body=$("readerBody"),options=$("readingOptions"),remote=$("remoteImages");
+  if(readerView.record!==record){readerView={record,plain:false,remote:false,rendered:null}}
+  const rich=!loadingDetail&&typeof record?.html==="string"&&!!record.html;
+  options.hidden=!rich;remote.hidden=!rich||readerView.plain||!record.remote_image_count;
+  $("togglePlain").textContent=readerView.plain?"Formatted view":"Plain text";
+  $("readerFormatNote").textContent=readerView.plain?"Plain-text message":"Formatted message · isolated viewer";
+  $("toggleImages").textContent=readerView.remote?"Hide images":"Show images";
+  $("remoteImageTitle").textContent=readerView.remote?"External images enabled for this message":"External images blocked ("+(record?.remote_image_count||0)+")";
+  const key=loadingDetail?"loading:"+m.id:rich&&!readerView.plain?"rich:"+readerView.remote:"text:"+m.id+":"+(record?.body||m.snippet||"");
+  if(readerView.rendered===key)return;
+  readerView.rendered=key;body.replaceChildren();body.classList.toggle("loading",loadingDetail);body.classList.toggle("rich-body",rich&&!readerView.plain);
+  if(loadingDetail){body.textContent="Loading message.";return}
+  if(!rich||readerView.plain){body.textContent=record?.load_error?(m.snippet||"Message preview unavailable."):record?.body||(record?.body===""?"(No text content)":m.snippet||"Message body unavailable.");return}
+  const frame=document.createElement("iframe");frame.title="Formatted email content";
+  frame.setAttribute("sandbox","allow-popups allow-popups-to-escape-sandbox");
+  frame.setAttribute("referrerpolicy","no-referrer");frame.className="email-frame";
+  // Only the server sanitizer creates the image attribute. The iframe has no
+  // same-origin capability, scripts, forms or top-level navigation.
+  const html=readerView.remote?record.html.replace(/ data-harbor-remote-src="([^"]*)"/g,' src="$1"'):record.html;
+  const imgPolicy=readerView.remote?"data: https:":"data:";
+  frame.srcdoc='<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src \'none\'; img-src '+imgPolicy+'; style-src \'unsafe-inline\'; script-src \'none\'; connect-src \'none\'; object-src \'none\'; frame-src \'none\'; form-action \'none\'; base-uri \'none\'"><meta name="referrer" content="no-referrer"><style>html{background:#fff;color:#202630;color-scheme:light}body{margin:0;padding:16px;font:14px/1.6 Arial,sans-serif;overflow-wrap:anywhere}img{max-width:100%!important;height:auto!important}img[data-harbor-remote-src]{display:inline-block;min-height:20px;min-width:20px;background:#e9edf0;color:#56616c;border:1px dashed #a9b4be}table{max-width:100%}pre{white-space:pre-wrap}a{color:#196d87}</style></head><body>'+html+'</body></html>';
+  body.append(frame);
+}
 function renderReader(){
   const m=getMessage(selectedId)||(detail?.id===selectedId?detail:null);
   $("readerEmpty").hidden=!!m;$("readerContent").hidden=!m;$("readerConnect").hidden=state.demo||!!state.accounts.length;
   if(!m){
+    $("readerBody").replaceChildren();readerView={record:null,plain:false,remote:false,rendered:null};
     document.body.classList.remove("reader-open");
     const empty=$("readerEmpty");empty.querySelector("h2").textContent=state.accounts.length?"Your reading space":"All your mail. One place.";
     empty.querySelector("p").textContent=state.accounts.length?"Choose a message from the list to read, organize, and respond.":"Connect your first account to get started, or explore the sample inbox.";return;
   }
   const record=detail?.id===m.id?detail:null, account=getAccount(m.account_id);
+  const issue=record?.load_error||record?.attachments_error||(loadingDetail&&readSlow?"Still loading from "+(providerTitles[account?.provider]||"your provider")+". You can select another message while this loads.":"");
+  $("readerLoadStatus").hidden=!issue;$("readerLoadText").textContent=issue;
+  $("retryMessage").hidden=loadingDetail||!issue;
   $("readerProvider").replaceChildren(providerDot(account?.provider),el("span","",(state.demo?"Sample message · ":"")+accountName(account)));
   $("readerSubject").textContent=m.subject||"(No subject)";
   const name=m.sender||m.sender_email||"?";
@@ -183,11 +224,9 @@ function renderReader(){
   $("readerStar").classList.toggle("active",!!m.starred);$("readerStar").setAttribute("aria-pressed",String(!!m.starred));$("readerStar").lastElementChild.textContent=m.starred?"Unstar":"Star";
   $("readerMark").lastElementChild.textContent=m.read?"Unread":"Read";
   $("readerArchive").hidden=m.folder==="archive"||m.folder==="trash";$("readerTrash").hidden=m.folder==="trash";$("readerRestore").hidden=m.folder!=="archive"&&m.folder!=="trash";
-  const replyEnabled=!loadingDetail&&!!account&&!!(m.sender_email||record?.reply_to);
+  const replyEnabled=!loadingDetail&&!record?.load_error&&!!account&&!!getMessage(m.id)&&!!(m.sender_email||record?.reply_to);
   $("readerReply").disabled=!replyEnabled;$("replyFooterButton").disabled=!replyEnabled;
-  const body=$("readerBody");
-  if(loadingDetail){body.textContent="Loading message…";body.classList.add("loading")}
-  else{body.classList.remove("loading");body.textContent=record?.body||(record?.body===""?"(No text content)":m.snippet||"Message body unavailable.")}
+  renderMessageBody(m,record);
   const attachments=$("readerAttachments"),files=Array.isArray(record?.attachments)?record.attachments:[];
   attachments.hidden=!files.length;attachments.replaceChildren();
   for(const file of files){
@@ -221,8 +260,11 @@ async function refreshState(){
     try{
       const data=await api("/api/state");
       if(!Array.isArray(data.accounts)||!Array.isArray(data.messages))throw new Error("Invalid mailbox data received.");
-      if(!!data.demo!==state.demo){selectedId="";detail=null;selectedAccount="";readSequence++}
-      Object.assign(state,data);connected=true;renderAll();return true;
+      if(!!data.demo!==state.demo){readController?.abort();selectedId="";detail=null;selectedAccount="";loadingDetail=false;readSlow=false;readSequence++;recentDetails.clear()}
+      Object.assign(state,data);
+      for(const [id,item] of recentDetails)if(item.expires<=Date.now()||!getMessage(id))recentDetails.delete(id);
+      if(detail&&!getAccount(detail.account_id)){readController?.abort();selectedId="";detail=null;loadingDetail=false;readSlow=false;readSequence++}
+      connected=true;renderAll();return true;
     }catch(err){connected=false;renderAll();if(!token)showToast(err.message,true);return false}
     finally{refreshPromise=null}
   })();
@@ -235,27 +277,43 @@ async function forceSync(){
     else{await api("/api/sync",{method:"POST",body:{}});await refreshState();showToast("Account refresh requested.")}
   }catch(err){showToast(err.message,true)}finally{setBusy($("refresh"),false)}
 }
-async function openMessage(id){
-  const m=getMessage(id);if(!m)return;
-  if(selectedId===id&&detail?.id===id){document.body.classList.add("reader-open");return}
-  selectedId=id;detail=null;loadingDetail=true;document.body.classList.add("reader-open");renderMessages();renderReader();
-  const seq=++readSequence;
-  try{
-    const result=await api("/api/message?id="+encodeURIComponent(id));if(seq!==readSequence||selectedId!==id)return;
-    detail=Object.assign({},m,result,{id});loadingDetail=false;renderReader();
-    const current=getMessage(id);if(current&&!current.read)await doAction(id,"read",true,true);
-  }catch(err){
-    if(seq!==readSequence||selectedId!==id)return;loadingDetail=false;detail={id,body:"Could not load this message. "+err.message,attachments:[]};renderReader();showToast(err.message,true);
-  }
+function rememberDetail(id,result){
+  if(result.attachments_error)return;
+  const size=(String(result.html||"").length+String(result.body||"").length)*2;
+  if(size>12*1024*1024)return;
+  recentDetails.delete(id);recentDetails.set(id,{result,size,expires:Date.now()+120000});
+  while(recentDetails.size>6||[...recentDetails.values()].reduce((n,x)=>n+x.size,0)>16*1024*1024)recentDetails.delete(recentDetails.keys().next().value);
 }
-function closeReader(){selectedId="";detail=null;loadingDetail=false;readSequence++;document.body.classList.remove("reader-open");renderMessages();renderReader()}
+async function openMessage(id,force=false){
+  const m=getMessage(id)||(detail?.id===id?detail:null);if(!m)return;
+  if(!force&&selectedId===id&&(loadingDetail||detail?.id===id&&!detail.load_error)){document.body.classList.add("reader-open");return}
+  readController?.abort();readSlow=false;
+  selectedId=id;detail={...m,load_error:"",attachments_error:""};loadingDetail=true;document.body.classList.add("reader-open");renderMessages();renderReader();
+  const seq=++readSequence,controller=new AbortController();readController=controller;
+  let timedOut=false;
+  const slowTimer=setTimeout(()=>{if(seq===readSequence&&loadingDetail){readSlow=true;renderReader()}},5000);
+  const timeout=setTimeout(()=>{timedOut=true;controller.abort()},60000);
+  try{
+    const cached=recentDetails.get(id);
+    const useCache=!force&&cached&&cached.expires>Date.now()&&!!getMessage(id);
+    const result=useCache?cached.result:await api("/api/message?id="+encodeURIComponent(id),{signal:controller.signal});
+    if(seq!==readSequence||selectedId!==id)return;
+    rememberDetail(id,result);
+    detail={...m,load_error:"",attachments_error:"",...result,id};loadingDetail=false;readSlow=false;renderReader();
+    const current=getMessage(id);if(current&&!current.read)void doAction(id,"read",true,true);
+  }catch(err){
+    if(seq!==readSequence||selectedId!==id)return;
+    loadingDetail=false;readSlow=false;detail={...m,id,html:"",body:"",load_error:timedOut?"The mail provider took too long to respond. Try loading this message again.":"Could not load this message. "+err.message,attachments:[]};renderReader();
+  }finally{clearTimeout(slowTimer);clearTimeout(timeout);if(readController===controller)readController=null}
+}
+function closeReader(){readController?.abort();selectedId="";detail=null;loadingDetail=false;readSlow=false;readSequence++;document.body.classList.remove("reader-open");renderMessages();renderReader()}
 async function doAction(id,action,value,quiet=false){
   const m=getMessage(id);if(!m)return;
   const prop=action==="star"?"starred":action==="read"?"read":"folder",previous=m[prop];
   m[prop]=value;renderAll();
   try{
     const result=await api("/api/action",{method:"POST",body:{id,action,value}});if(result?.error)throw new Error(result.error);
-    if(action==="move"&&selectedId===id)closeReader();await refreshState();
+    if(action==="move"){recentDetails.delete(id);if(selectedId===id)closeReader()}await refreshState();
     if(!quiet){
       const msg=action==="move"?(value==="inbox"?"Moved to inbox.":value==="archive"?"Message archived.":"Moved to trash."):action==="star"?(value?"Message starred.":"Star removed."):value?"Marked as read.":"Marked as unread.";showToast(msg);
     }
@@ -271,7 +329,7 @@ async function downloadAttachment(id,file){
 function openSettings(){if(!$("settingsDialog").open)$("settingsDialog").showModal();chooseTheme(savedTheme());renderSettingsAccounts()}
 async function removeAccount(a){
   if(!confirm("Disconnect "+a.email+" from Harbor Mail? Your provider mailbox will not be deleted."))return;
-  try{await api("/api/accounts?id="+encodeURIComponent(a.id),{method:"DELETE"});if(getMessage(selectedId)?.account_id===a.id)closeReader();await refreshState();showToast("Account disconnected.")}
+  try{await api("/api/accounts?id="+encodeURIComponent(a.id),{method:"DELETE"});recentDetails.clear();if((getMessage(selectedId)||detail)?.account_id===a.id)closeReader();await refreshState();showToast("Account disconnected.")}
   catch(err){showToast(err.message,true)}
 }
 async function toggleDemo(){
@@ -406,7 +464,10 @@ document.querySelectorAll("[data-provider]").forEach(b=>b.addEventListener("clic
 $("accountAuth").addEventListener("change",()=>{resetSecrets();updateProvider()});
 $("search").addEventListener("input",e=>{query=e.target.value.trim();renderMessages(true)});
 $("clearSearch").addEventListener("click",()=>{query="";$("search").value="";renderMessages(true);$("search").focus()});
-$("sort").addEventListener("click",()=>{order=order==="newest"?"oldest":"newest";renderMessages(true)});
+$("sort").addEventListener("change",()=>{order=$("sort").value;try{localStorage.setItem("harbor-sort",order)}catch(_){}renderMessages(true)});
+$("togglePlain").addEventListener("click",()=>{readerView.plain=!readerView.plain;renderReader()});
+$("toggleImages").addEventListener("click",()=>{readerView.remote=!readerView.remote;renderReader()});
+$("retryMessage").addEventListener("click",()=>{if(selectedId)void openMessage(selectedId,true)});
 $("refresh").addEventListener("click",forceSync);
 ["addAccountSide","emptyAdd","readerConnect","settingsAdd"].forEach(id=>$(id).addEventListener("click",()=>openAccount()));
 ["settings","manageAccounts"].forEach(id=>$(id).addEventListener("click",openSettings));

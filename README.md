@@ -68,7 +68,9 @@ Proton Mail's end-to-end encryption means typical remote IMAP login is not avail
 - The unified inbox combines the connected accounts; select an individual account to narrow the view and choose the correct sending identity.
 - Harbor Mail loads recent messages (up to 80 inbox, 60 sent, 60 archive, and 40 trash messages per account) and polls the providers roughly every 45 seconds while it is running. This is periodic live synchronization, not a complete historical mailbox import or a provider push-notification service.
 - Use search, unread/starred views, sent/archive/trash, compose, and reply from the local interface.
-- Message bodies are handled as plain text rather than rendering arbitrary email HTML and remote tracking images. Attachment downloads and compose attachments are handled locally.
+- Formatted emails display in an isolated, script-free viewer with safe inline styles, tables and embedded PNG, JPEG, GIF and WebP images. Use **Plain text** if a message is difficult to read. External HTTPS images are blocked until you click **Show images** for that message; loading them can report that you opened the email. Complex styles, scripts, forms, SVGs and non-HTTPS remote images are intentionally unsupported.
+- **Smart views** group recent inbox messages into Priority inbox, Action needed, Receipts & orders, Newsletters and With attachments. The **Priority first** sort ranks flagged, important, actionable and unread direct mail ahead of bulk messages. Category badges and counts update with synchronization. These are local, approximate suggestions based on message summaries and available provider headers; they do not move, delete or label mail on the provider. Attachment counts can include inline images on IMAP accounts.
+- Message reads use a separate provider connection from background synchronization, with serialized OAuth refresh. Selecting another message cancels the previous browser request. Slow or failed downloads offer clear status and a retry button. Recently opened messages are cached briefly in browser memory only; unsuccessful partial content is not cached.
 - For offline viewing, recently synchronized message summaries are cached. Internet access, successful authentication, and (for Proton) a running Bridge are needed for fresh sync, reading uncached bodies, and sending.
 - Mail actions and sending that succeed on a real account make actual changes to its mailbox. Demo mode never sends a real message.
 
@@ -112,4 +114,6 @@ Run the offline tests from the HarborMail folder using Python 3.11 or later:
 
 ```powershell
 python -m unittest discover -s tests -v
+node tests/test_smart.js
+node tests/test_reader.js
 ```
