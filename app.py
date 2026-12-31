@@ -168,6 +168,7 @@ class MailService:
         self.auth_paused = set()
         self.demo_jobs = {}
         self.demo_accounts,self.demo_messages = demo_data()
+        self.seed_demo_jobs()
         self.auth = AuthManager(self.add_account)
         self.wake = threading.Event()
         self.finished = threading.Event()
@@ -305,6 +306,9 @@ class MailService:
             demo = self.vault.data['demo']
             jobs = self.demo_jobs if demo else self.vault.data.setdefault('jobs',{})
             previous = jobs.get(ident)
+            if 'expected' in body and body['expected'] != (previous or {}).get('updated',''):
+                raise UserError('This entry changed on another device. Reopen it to see the latest details.')
+            version = uuid.uuid4().hex
             if previous is None:
                 msg = self.find(ident)
             else:
@@ -312,15 +316,33 @@ class MailService:
             if stage=='Remove':
                 jobs.pop(ident,None)
             else:
-                jobs[ident] = {'account_id':msg['account_id'], 'summary':public_dict(msg,MESSAGE_PUBLIC),
+                # Named applications share stage and due date. Notes stay with each message.
+                role = ' '.join(str(body.get('role') or '').split())[:150]
+                if stage == 'Ignore': role = ''
+                if stage == 'Closed': due = ''
+                if role:
+                    for entry in jobs.values():
+                        if entry['stage']!='Ignore' and ' '.join(entry['role'].split()).lower()==role.lower():
+                            entry.update(stage=stage,due=due,role=role,updated=version)
+                jobs[ident] = {'updated':version,'account_id':msg['account_id'], 'summary':public_dict(msg,MESSAGE_PUBLIC),
                     'stage':stage, 'due':due if stage not in ('Ignore','Closed') else '',
-                    'role':str(body.get('role') or '').strip()[:150], 'notes':str(body.get('notes') or '')[:2000]}
+                    'role':role, 'notes':str(body.get('notes') or '')[:2000]}
             if not demo: self.vault.save()
+
+    def seed_demo_jobs(self):
+        self.demo_jobs = {}
+        for index,role,stage,offset in [(9,'Greenway / GIS Analyst','Interview',0),(10,'Harbor Health / Data Analyst','Applied',3)]:
+            m = self.demo_messages.get('demo-'+str(index))
+            if m:
+                self.demo_jobs[m['id']] = dict(account_id=m['account_id'],summary=public_dict(m,MESSAGE_PUBLIC),
+                    stage=stage,role=role,due=(dt.date.today()+dt.timedelta(days=offset)).isoformat(),notes='')
 
     def set_demo(self,value):
         with self.vault.lock:
             self.vault.data['demo'] = bool(value)
-            if value: self.demo_accounts,self.demo_messages = demo_data()
+            if value:
+                self.demo_accounts,self.demo_messages = demo_data()
+                self.seed_demo_jobs()
             self.vault.save()
 
     def find(self,id):
@@ -463,7 +485,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.respond(200,page.encode(),'text/html; charset=utf-8')
         if not path.startswith('/api/'):
             if method!='GET': return self.respond(405,{'error':'Method not allowed.'})
-            files={'/':'index.html','/index.html':'index.html','/styles.css':'styles.css','/app.js':'app.js','/smart.js':'smart.js','/jobs.js':'jobs.js','/icon.png':'icon.png','/mail.webmanifest':'mail.webmanifest'}
+            files={'/':'index.html','/index.html':'index.html','/styles.css':'styles.css','/app.js':'app.js','/smart.js':'smart.js','/jobs.js':'jobs.js','/organize.js':'organize.js','/icon.png':'icon.png','/mail.webmanifest':'mail.webmanifest'}
             if path not in files: return self.respond(404,{'error':'Not found.'})
             file=ROOT/'static'/files[path]
             mime = {'.webmanifest':'application/manifest+json','.js':'text/javascript'}.get(file.suffix) or mimetypes.guess_type(file)[0] or 'application/octet-stream'

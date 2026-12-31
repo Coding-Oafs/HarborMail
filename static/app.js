@@ -90,8 +90,8 @@ chooseTheme(savedTheme());
 matchMedia("(prefers-color-scheme: dark)").addEventListener("change",()=>{if(savedTheme()==="auto")chooseTheme("auto")});
 document.querySelectorAll("[data-theme-choice]").forEach(b=>b.addEventListener("click",()=>chooseTheme(b.dataset.themeChoice)));
 function closeMobileMenu(){document.body.classList.remove("sidebar-open");$("mobileBackdrop").hidden=true}
-function selectFolder(next){closeReader();folder=next;$("jobFilter").value="";if(next!=="jobs"&&!smart.isSmart(next))selectedAccount="";if(next==="focus")order="priority";filter="all";query="";$("search").value="";closeMobileMenu();renderAll(true)}
-function selectAccount(id){closeReader();selectedAccount=selectedAccount===id?"":id;if(folder!=="jobs"&&!smart.isSmart(folder))folder="inbox";filter="all";query="";$("search").value="";closeMobileMenu();renderAll(true)}
+function selectFolder(next){resetRefine();closeReader();folder=next;$("jobFilter").value="";if(next!=="jobs"&&!smart.isSmart(next))selectedAccount="";if(next==="focus")order="priority";filter="all";query="";$("search").value="";closeMobileMenu();renderAll(true)}
+function selectAccount(id){resetRefine();closeReader();selectedAccount=selectedAccount===id?"":id;if(folder!=="jobs"&&!smart.isSmart(folder))folder="inbox";filter="all";query="";$("search").value="";closeMobileMenu();renderAll(true)}
 function setStatus(message,kind=""){const n=$("connection");n.className="connection "+kind;n.lastElementChild.textContent=message;n.title=message}
 function renderStatus(){
   $("demoTop").hidden=!state.demo;
@@ -137,6 +137,10 @@ function filteredMessages(){
   if(folder==="jobs")out=Jobs.list(state,selectedAccount,$("jobFilter").value);
   else if(folder==="unread")out=out.filter(m=>m.folder==="inbox"&&!m.read);
   else if(folder==="starred")out=out.filter(m=>m.starred&&m.folder!=="trash");else if(smart.isSmart(folder))out=out.filter(m=>smart.matches(m,folder));else out=out.filter(m=>m.folder===folder);
+  const f=refinements(),count=Object.values(f).filter(Boolean).length;
+  $("filterMore").textContent=count?"Filters ("+count+")":"Filters";
+  $("filterMore").classList.toggle("active",!!count);
+  if(count)out=out.filter(m=>Organize.refine(m,f));
   if(filter==="unread")out=out.filter(m=>!m.read);
   if(query){
     const q=query.toLowerCase();out=out.filter(m=>[state.jobs?.[m.id]?.role,state.jobs?.[m.id]?.notes,m.sender,m.sender_email,m.subject,m.snippet,address(m.to),getAccount(m.account_id)?.email,accountName(getAccount(m.account_id))].some(x=>String(x||"").toLowerCase().includes(q)));
@@ -232,6 +236,7 @@ function renderReader(){
   $("readerProvider").replaceChildren(providerDot(account?.provider),el("span","",(state.demo?"Sample message · ":"")+accountName(account)));
   $("trackJob").hidden=!getMessage(m.id);
   $("trackJob").lastElementChild.textContent=state.jobs?.[m.id]&&jobStage(m)?jobStage(m)+" � Edit":"Track job";
+  renderRelated(m);
   $("readerSubject").textContent=m.subject||"(No subject)";
   const name=m.sender||m.sender_email||"?";
   $("readerAvatar").textContent=name.replace(/^[^\p{L}\p{N}]+/u,"").split(/[\s@.]+/).slice(0,2).map(v=>v[0]||"").join("").toUpperCase().slice(0,2)||"?";
@@ -268,7 +273,7 @@ function renderSettingsAccounts(){
 }
 function renderAll(resetScroll=false){
   if(selectedAccount&&!getAccount(selectedAccount))selectedAccount="";
-  renderStatus();renderSidebar();renderMessages(resetScroll);renderReader();renderSettingsAccounts();$("compose").disabled=!state.accounts.length;
+  renderStatus();renderSidebar();renderMessages(resetScroll);renderReader();renderSettingsAccounts();renderBoard();$("compose").disabled=!state.accounts.length;
 }
 async function refreshState(){
   if(phoneMode&&!token)return false;
@@ -277,7 +282,7 @@ async function refreshState(){
     try{
       const data=await api("/api/state");
       if(!Array.isArray(data.accounts)||!Array.isArray(data.messages))throw new Error("Invalid mailbox data received.");
-      if(!!data.demo!==state.demo){readController?.abort();selectedId="";detail=null;selectedAccount="";loadingDetail=false;readSlow=false;readSequence++;recentDetails.clear()}
+      if(!!data.demo!==state.demo){$("board").close();$("jobEditor").close();readController?.abort();selectedId="";detail=null;selectedAccount="";loadingDetail=false;readSlow=false;readSequence++;recentDetails.clear()}
       Object.assign(state,data);
       for(const [id,item] of recentDetails)if(item.expires<=Date.now()||!getMessage(id))recentDetails.delete(id);
       if(detail&&!getAccount(detail.account_id)){readController?.abort();selectedId="";detail=null;loadingDetail=false;readSlow=false;readSequence++}
@@ -450,7 +455,7 @@ function openCompose(message=null){
   $("composeSubtitle").textContent=state.demo?"Sample inbox only. No real email will be sent.":"Send from your connected account.";
   $("sendButton").lastChild.textContent=state.demo?" Simulate send":" Send message";
   populateComposeAccounts(message?.account_id||selectedAccount);
-  if(message){replyId=message.id;$("composeTo").value=address(detail?.reply_to)||message.sender_email||"";$("composeSubject").value=/^re:/i.test(message.subject||"")?message.subject:"Re: "+(message.subject||"(No subject)")}
+  if(message){replyId=message.id;$("composeTo").value=(detail?.id===message.id?address(detail.reply_to):"")||message.sender_email||"";$("composeSubject").value=/^re:/i.test(message.subject||"")?message.subject:"Re: "+(message.subject||"(No subject)")}
   if(!$("composeDialog").open)$("composeDialog").showModal();
   if(message)$("composeBody").focus();else $("composeTo").focus();
 }
@@ -517,10 +522,114 @@ document.addEventListener("keydown",e=>{
   if(e.key==="Escape"&&!document.querySelector("dialog[open]")){if(document.body.classList.contains("sidebar-open"))closeMobileMenu();else if(selectedId)closeReader()}
   if((e.ctrlKey||e.metaKey)&&e.key==="k"&&!document.querySelector("dialog[open]")){e.preventDefault();closeReader();$("search").focus()}
 });
-let editingJob="";
+function refinements(){
+  return {from:$("fromFilter").value.trim(),since:$("sinceFilter").value,files:$("fileFilter").checked,star:$("starFilter").checked};
+}
+function resetRefine(){
+  $("fromFilter").value=$("sinceFilter").value="";
+  $("fileFilter").checked=$("starFilter").checked=false;
+  $("refine").hidden=true;$("filterMore").setAttribute("aria-expanded","false");
+}
+$("filterMore").onclick=()=>{$("refine").hidden=!$("refine").hidden;$("filterMore").setAttribute("aria-expanded",String(!$("refine").hidden))};
+$("resetFilters").onclick=()=>{resetRefine();renderMessages(true)};
+$("refine").oninput=()=>renderMessages(true);
+function renderRelated(m){
+  const related=Organize.related(m,state.messages),panel=$("related");
+  if(panel.dataset.message!==m.id){panel.open=false;panel.dataset.message=m.id}
+  panel.hidden=!related.length;
+  panel.querySelector("summary").textContent=related.length+" related "+(related.length===1?"message":"messages");
+  $("relatedList").replaceChildren(...related.map(x=>button("linked-mail","Open "+x.subject,null,()=>openMessage(x.id),fmtDate(x.date)+" · "+(x.folder==="sent"?"You":x.sender)+" · "+(x.snippet||x.subject))));
+}
+function renderBoard(){
+  const groups=Organize.groups(state),due=groups.filter(g=>Organize.matches(g,"Due","")).length;
+  $("appCount").textContent=groups.length||"";
+  $("dueCount").textContent=due||"";
+  $("quickJobs").title=due?due+" applications due":"Applications";
+  if(!$("board").open)return;
+  const cards=$("boardCards"),visible=groups.filter(g=>Organize.matches(g,$("boardFilter").value,$("boardQuery").value));
+  const signature=JSON.stringify([state.demo,visible.map(g=>[g.key,g.items.map(x=>[x.m.id,x.m.missing,x.j.updated,x.j.stage,x.j.due,x.j.notes])]),Jobs.today(),groups.length]);
+  if(cards.signature===signature)return;
+  cards.signature=signature;
+  const expanded=new Set([...cards.querySelectorAll("details[open]")].map(n=>n.dataset.group));
+  $("boardSummary").textContent=groups.filter(g=>g.stage!=="Closed").length+" active · "+due+" due · "+groups.filter(g=>g.stage==="Interview").length+" interviewing";
+  const frag=document.createDocumentFragment();
+  for(const g of visible){
+    const card=el("article","application"),latest=g.items[0],overdue=Organize.matches(g,"Due","");
+    card.dataset.stage=g.stage;
+    const head=el("div","app-head");
+    head.append(el("span","stage-pill",g.stage),el("span",overdue?"due-now":"next-date",g.due?(g.due===Jobs.today()?"Due today":(overdue?"Overdue · ":"Follow up · ")+g.due):g.stage==="Closed"?"":"No date"));
+    card.append(head,el("h3","",g.title),el("p","last-contact",(latest.m.folder==="sent"?"To "+address(latest.m.to):latest.m.sender)+" · "+fmtDate(latest.m.date)));
+    const timeline=el("details","timeline");timeline.dataset.group=g.key;timeline.open=expanded.has(g.key);
+    timeline.append(el("summary","",g.items.length+(g.items.length===1?" email":" emails")+" and notes"));
+    for(const {m,j} of g.items){
+      const item=el("div","timeline-item");
+      const open=button("linked-mail",m.missing?"Edit saved summary":"Open message",null,()=>{
+        if(m.missing)showJob(m);else{$("board").close();selectFolder("jobs");openMessage(m.id)}
+      },fmtDate(m.date)+" · "+m.subject);
+      item.append(open,el("small","",accountName(getAccount(m.account_id))+(m.missing?" · Saved summary":"")));
+      if(j.notes)item.append(el("p","",j.notes));
+      item.append(button("edit-note","Edit tracking and notes",null,()=>showJob(m),"Edit notes"));
+      timeline.append(item);
+    }
+    card.append(timeline);
+    const controls=el("div","app-actions");
+    controls.append(button("secondary","Edit application",null,()=>showJob(latest.m),"Edit"));
+    if(g.stage!=="Closed"){
+      const next=el("select","reschedule");next.setAttribute("aria-label","Schedule "+g.title);
+      for(const [label,v] of [["Follow-up…",""],["Tomorrow","1"],["In 3 days","3"],["In a week","7"],["Clear date","clear"]])next.add(new Option(label,v));
+      next.onchange=async()=>{
+        if(!next.value)return;
+        const j=latest.j;next.disabled=true;
+        try{
+          await api("/api/job",{method:"POST",body:{id:latest.m.id,role:j.role,notes:j.notes,stage:j.stage,due:next.value==="clear"?"":Organize.plus(Number(next.value)),expected:j.updated||""}});
+          if(refreshPromise)await refreshPromise;await refreshState();
+        }catch(e){alert(e.message);next.value=""}finally{next.disabled=false}
+      };
+      controls.append(next);
+      const target=g.items.find(({m})=>!m.missing&&m.folder!=="sent"&&m.sender_email);
+      if(target)controls.append(button("primary","Review a follow-up draft",null,async e=>{
+        const btn=e.currentTarget;btn.disabled=true;
+        let recipient;
+        try{
+          const result=await api("/api/message?id="+encodeURIComponent(target.m.id),{signal:AbortSignal.timeout(45000)});
+          recipient=address(result.reply_to)||target.m.sender_email;
+        }catch(_){if($("board").open)alert("Could not check the reply address. Open the email and retry.");return}
+        finally{btn.disabled=false}
+        if(!$("board").open||!btn.isConnected||!getMessage(target.m.id))return;
+        $("board").close();openCompose(target.m);$("composeTo").value=recipient;
+        $("composeBody").value="Hello,\n\nI wanted to follow up on "+(latest.j.role||"my application")+". Is there an update on the next steps or the hiring timeline? I’m happy to provide any additional information.\n\nThank you,\n";
+        $("composeBody").focus();
+      },"Draft reply"));
+    }
+    card.append(controls);frag.append(card);
+  }
+  if(!visible.length)frag.append(el("p","board-empty",groups.length?"No applications match these filters.":"Choose Review job mail, then use the pencil beside an email to track your first application."));
+  cards.replaceChildren(frag);
+}
+function openBoard(){
+  $("boardQuery").value="";$("boardFilter").value="";$("board").showModal();renderBoard();
+}
+$("pipeline").onclick=()=>{closeMobileMenu();openBoard()};
+$("boardFilter").onchange=renderBoard;
+$("boardQuery").oninput=renderBoard;
+$("reviewJobs").onclick=()=>{$("board").close();selectedAccount="";selectFolder("jobs")};
+$("linkRole").onchange=()=>{$("jobRole").value=$("linkRole").value;$("jobRole").onchange()};
+$("jobRole").onchange=()=>{
+  const role=Organize.key($("jobRole").value);
+  const match=Object.entries(state.jobs).find(([id,j])=>id!==editingJob&&role&&Organize.key(j.role)===role&&j.stage!=="Ignore");
+  $("linkRole").value=match?match[1].role:"";
+  if(match){$("jobStage").value=match[1].stage;$("jobDate").value=match[1].due}
+};
+
+
+let editingJob="",editingVersion="";
 function jobStage(m){const j=state.jobs?.[m.id];return j?.stage==="Ignore"?"":j?.stage||Jobs.suggest(m)}
 function showJob(m){
-  editingJob=m.id;
+  editingJob=m.id;editingVersion=state.jobs[m.id]?.updated||"";
+  const roles=Organize.groups(state).filter(g=>g.items[0].j.role);
+  $("linkLabel").hidden=!roles.length;
+  $("linkRole").replaceChildren(new Option("New or separate application",""),...roles.map(g=>new Option(g.title,g.title)));
+  $("linkRole").value=state.jobs[m.id]?.role||"";
   const j=state.jobs?.[m.id];
   $("jobSubject").textContent=m.subject;
   $("jobContext").textContent=(m.missing?"Saved summary · Outside recent mail · ":"")+m.sender+" · "+fmtDate(m.date,true)+(m.missing?" — "+m.snippet:"");
@@ -538,8 +647,13 @@ async function saveJob(stage){
   const id=editingJob;
   if(stage==="Remove"&&state.jobs?.[id]?.stage!=="Ignore"&&!confirm("Remove the saved job notes and follow-up? Your email will stay in its mailbox."))return;
   try{
+    if(!["Remove","Ignore"].includes(stage)){
+      const role=Organize.key($("jobRole").value);
+      const linked=Object.entries(state.jobs).filter(([key,j])=>key!==id&&role&&j.stage!=="Ignore"&&Organize.key(j.role)===role&&(j.stage!==stage||j.due!==$("jobDate").value));
+      if(linked.length&&!confirm("Update the stage and follow-up date on "+linked.length+" other linked message(s)?"))return;
+    }
     $("jobSave").disabled=true;
-    await api("/api/job",{method:"POST",body:{id,stage,role:$("jobRole").value,due:$("jobDate").value,notes:$("jobNotes").value}});
+    await api("/api/job",{method:"POST",body:{id,stage,expected:editingVersion,role:$("jobRole").value,due:$("jobDate").value,notes:$("jobNotes").value}});
     $("jobEditor").close();
     if(refreshPromise)await refreshPromise;
     await refreshState();renderAll();
@@ -551,10 +665,12 @@ $("jobIgnore").onclick=()=>saveJob("Ignore");
 $("jobRemove").onclick=()=>saveJob("Remove");
 $("jobFilter").onchange=()=>renderMessages(true);
 $("dueOnly").onclick=()=>{$("jobFilter").value=$("jobFilter").value==="Due"?"":"Due";renderMessages(true)};
-$("quickJobs").onclick=()=>{selectedAccount="";selectFolder("jobs")};
+$("quickJobs").onclick=openBoard;
 $("trackJob").onclick=()=>{const m=getMessage(selectedId);if(m)showJob(m)};
 const phoneMode=location.protocol==="https:"&&location.hostname.endsWith(".ts.net");
 function pair(){
+  for(const d of document.querySelectorAll("dialog[open]"))d.close();
+  $("boardCards").replaceChildren();$("boardCards").signature=null;
   token="";recentDetails.clear();closeReader();Object.assign(state,{accounts:[],messages:[],jobs:{},demo:false});renderAll();
   try{localStorage.removeItem("harbor-pair")}catch(_){}
   if(!$("pairDialog").open)$("pairDialog").showModal();

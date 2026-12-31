@@ -11,6 +11,7 @@
   <link rel="manifest" href="/mail.webmanifest">
   <link rel="apple-touch-icon" href="/icon.png">
   <script src="/jobs.js" defer></script>
+  <script src="/organize.js" defer></script>
   <script src="/app.js" defer></script>
 </head>
 <body>
@@ -60,7 +61,8 @@
       <div class="nav-title">MAILBOX</div>
       <nav id="folders" class="folder-list" aria-label="Mailbox">
         <button data-folder="inbox" class="folder active"><svg><use href="#i-inbox"/></svg><span>Unified inbox</span><span id="inboxCount" class="counter"></span></button>
-        <button data-folder="jobs" class="folder"><svg><use href="#i-case"/></svg><span>Job search</span><span id="jobsCount" class="counter"></span></button>
+        <button id="pipeline" class="folder"><svg><use href="#i-case"/></svg><span>Applications</span><span id="appCount" class="counter"></span></button>
+        <button data-folder="jobs" class="folder"><svg><use href="#i-case"/></svg><span>Job mail</span><span id="jobsCount" class="counter"></span></button>
         <button data-folder="unread" class="folder"><svg><use href="#i-unread"/></svg><span>Unread</span><span id="unreadCount" class="counter"></span></button>
         <button data-folder="starred" class="folder"><svg><use href="#i-star"/></svg><span>Starred</span><span id="starredCount" class="counter"></span></button>
         <button data-folder="sent" class="folder"><svg><use href="#i-send"/></svg><span>Sent</span></button>
@@ -91,8 +93,11 @@
         <div class="section-kicker" id="accountContext">ALL ACCOUNTS</div>
         <div class="list-heading"><h1 id="folderTitle">Unified inbox</h1><span id="resultCount" class="message-count"></span></div>
         <div class="search-field"><svg><use href="#i-search"/></svg><input id="search" type="search" aria-label="Search messages" placeholder="Search emailsâ€¦" autocomplete="off"><button class="bare clear-search" id="clearSearch" title="Clear search" aria-label="Clear search" hidden><svg><use href="#i-close"/></svg></button></div>
+        <div id="refine" hidden><label>From<input id="fromFilter" type="search" placeholder="Name or address"></label><label>Since<input type="date" id="sinceFilter"></label>
+        <label><input id="fileFilter" type="checkbox"> Attachments</label><label><input id="starFilter" type="checkbox"> Starred</label>
+        <button id="resetFilters">Clear filters</button></div>
         <div id="jobFilters" hidden><select id="jobFilter" aria-label="Filter job correspondence"><option value="">All job mail</option><option value="Due">Follow-up due</option><option>Tracked</option><option>Suggested</option><option>Applied</option><option>Recruiter</option><option>Interview</option><option>Offer</option><option>Closed</option><option>Ignored</option></select><button id="dueOnly"></button></div>
-        <div class="list-filter"><div class="filter-group"><button class="filter active" id="filterAll" data-filter="all">All</button><button class="filter" id="filterUnread" data-filter="unread">Unread</button></div><label class="sort-label"><svg><use href="#i-sort"/></svg><select id="sort" aria-label="Sort messages"><option value="newest">Newest</option><option value="priority">Priority first</option><option value="oldest">Oldest</option></select></label></div>
+        <div class="list-filter"><div class="filter-group"><button class="filter active" id="filterAll" data-filter="all">All</button><button class="filter" id="filterUnread" data-filter="unread">Unread</button></div><button id="filterMore" aria-expanded="false" aria-controls="refine">Filters</button><label class="sort-label"><svg><use href="#i-sort"/></svg><select id="sort" aria-label="Sort messages"><option value="newest">Newest</option><option value="priority">Priority first</option><option value="oldest">Oldest</option></select></label></div>
       </div>
       <div class="message-list" id="messages" role="list" aria-live="polite"></div>
     </section>
@@ -125,6 +130,7 @@
             <div class="sender-details"><strong id="readerFrom"></strong><span id="readerEmail"></span><span id="readerTo"></span></div>
             <time id="readerDate"></time>
           </div>
+          <details id="related" hidden><summary></summary><div id="relatedList"></div></details>
           <div id="readerAttachments" class="attachment-list" hidden></div>
           <div id="readerLoadStatus" class="reader-load-status" role="status" hidden><span id="readerLoadText"></span><button type="button" id="retryMessage" class="secondary" hidden>Retry message</button></div>
           <div id="readingOptions" class="reading-options" hidden><span id="readerFormatNote"></span><button type="button" id="togglePlain" class="secondary">Plain text</button></div>
@@ -221,14 +227,24 @@
     </form>
   </dialog>
 
+  <dialog id="board" aria-labelledby="boardName">
+    <div class="dialog-header"><div><h2 id="boardName">Applications</h2><p id="boardSummary"></p></div>
+    <button class="icon-button close-dialog" aria-label="Close"><svg><use href="#i-close"/></svg></button></div>
+    <div class="board-tools"><input id="boardQuery" type="search" aria-label="Search applications" placeholder="Find a role, contact or note">
+    <select id="boardFilter" aria-label="Application view"><option value="">All stages</option><option>Due</option><option>Next 7 days</option><option>Unscheduled</option><option>Applied</option><option>Recruiter</option><option>Interview</option><option>Offer</option><option>Closed</option></select>
+    <button class="secondary" id="reviewJobs">Review job mail</button></div>
+    <div id="boardCards"></div>
+  </dialog>
   <dialog id="jobEditor"><form id="jobForm">
     <div class="dialog-header"><h2>Job correspondence</h2><button class="icon-button close-dialog" type="button" aria-label="Close"><svg><use href="#i-close"/></svg></button></div>
     <div class="dialog-body job-fields">
       <strong id="jobSubject"></strong><span id="jobContext"></span>
+      <label id="linkLabel">Link to application<select id="linkRole"></select></label>
       <label>Company and role<input id="jobRole" maxlength="150" placeholder="Company · Position"></label>
+      <small id="groupNote">Use the same company and role to link messages. Linked mail shares a stage and follow-up date.</small>
       <label>Stage<select id="jobStage"><option>Applied</option><option>Recruiter</option><option>Interview</option><option>Offer</option><option>Closed</option></select></label>
       <label>Follow up on<input type="date" id="jobDate"></label>
-      <label>Notes<textarea id="jobNotes" rows="4" maxlength="2000" placeholder="Next steps, contact, interview details"></textarea></label>
+      <label>Notes for this email<textarea id="jobNotes" rows="4" maxlength="2000" placeholder="Next steps, contact, interview details"></textarea></label>
       <span id="jobError" role="alert"></span>
     </div>
     <div class="dialog-footer"><button type="button" id="jobIgnore">Dismiss</button><button type="button" id="jobRemove">Stop tracking</button><button class="primary" id="jobSave">Save</button></div>

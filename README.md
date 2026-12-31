@@ -6,7 +6,11 @@ A private, local Windows email workspace with a unified inbox for Gmail, iCloud 
 
 Open **Jobs** for likely applications, recruiter conversations, interviews and offers across recent synced mail, including Sent and Archive. Select a stage or **Follow-up due**. Open a message and choose **Track job**, or use the pencil to edit a suggestion without marking it read. Save a role, stage, notes and optional follow-up date. Due items rise to the top and the Jobs button counts them. Dates use the viewing device's local calendar. Reminders appear inside the app only.
 
-Tracking is per message. Suggestions can be wrong. Dismiss an incorrect suggestion or restore it under Ignored. Stop tracking removes the saved record and its notes. The original email may still be suggested. Saved summaries remain searchable after a message leaves the recent sync window. Opening an older saved summary opens its tracking details. Disconnecting an account removes its saved tracking records.
+Use **Jobs** or **Applications** for a searchable board, including due, upcoming, and unscheduled applications. **Review job mail** shows the individual messages. Select an existing application while tracking an email, or use the same company and role across accounts. Matching names ignore case and extra spaces. Use distinct names for separate postings. The stage and follow-up date are shared, while notes stay with each message. Clearing a date keeps the stage. Closing an application clears its date. Draft reply checks the latest available incoming message's reply address and opens a composer for review. Always check the recipient and wording before sending.
+
+Use **Filters** to combine sender, earliest date, starred status and attachments with text search. Related messages are suggestions from recent mail with the same account, participant and subject after common reply prefixes are removed.
+
+Tracking records are stored per message. Suggestions can be wrong. Dismiss an incorrect suggestion or restore it under Ignored. Stop tracking removes the saved record and its notes. The original email may still be suggested. Saved summaries remain searchable after a message leaves the recent sync window. Opening an older saved summary opens its tracking details. Disconnecting an account removes its saved tracking records.
 
 ## Optional phone access
 
@@ -133,4 +137,6 @@ python -m unittest discover -s tests -v
 node tests/test_smart.js
 node tests/test_reader.js
 node tests/test_jobs.js
+node tests/test_organize.js
+node tests/test_board.js
 ```

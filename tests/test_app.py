@@ -176,10 +176,31 @@ class AppTests(unittest.TestCase):
         self.api('/api/job',dict(id='live-test',stage='Offer'))
         self.assertEqual(self.service.state()['jobs']['live-test']['stage'],'Offer')
         self.api('/api/demo',{'enabled':True})
-        self.assertEqual(self.service.state()['jobs'],{})
+        samples=self.service.state()['jobs']
+        self.assertEqual(set(samples),{'demo-9','demo-10'})
+        self.assertNotIn('GIS analyst',json.dumps(samples))
         self.api('/api/demo',{'enabled':False})
+        self.assertEqual(set(self.service.state()['jobs']),{'live-test'})
         self.service.remove_account(ident)
         self.assertEqual(self.service.state()['jobs'],{})
+
+    def test_linked_jobs_and_concurrent_edits(self):
+        self.service.set_demo(True)
+        self.service.track_job(dict(id='demo-1',role='Maps / GIS',stage='Applied',notes='first'))
+        initial=self.service.state()['jobs']['demo-1']['updated']
+        self.service.track_job(dict(id='demo-2',role=' maps  / GIS ',stage='Interview',notes='second',due='2027-01-03'))
+        jobs=self.service.state()['jobs']
+        self.assertEqual(jobs['demo-1']['stage'],'Interview')
+        self.assertEqual(jobs['demo-1']['notes'],'first')
+        self.assertEqual(jobs['demo-1']['due'],'2027-01-03')
+        with self.assertRaises(UserError):
+            self.service.track_job(dict(id='demo-1',expected=initial,stage='Closed'))
+        self.service.track_job(dict(id='demo-2',role='Maps / GIS',stage='Closed'))
+        self.assertEqual(self.service.state()['jobs']['demo-1']['due'],'')
+        self.service.track_job(dict(id='demo-1',stage='Remove'))
+        self.assertIn('demo-2',self.service.state()['jobs'])
+        self.service.set_demo(False)
+        self.assertFalse(self.service.state()['jobs'])
 
     def test_private_phone(self):
         from phone import identity
