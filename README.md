@@ -74,6 +74,10 @@ Proton Mail's end-to-end encryption means typical remote IMAP login is not avail
 
 ## Data and privacy
 
+Read the [Harbor Mail Privacy Policy](PRIVACY_POLICY.md) for the application's data handling, Microsoft Graph permissions, and information removal instructions.
+
+The privacy-policy website is built from the same Markdown document by running `python scripts/build_privacy.py`. The GitHub Pages publishing source is the `main` branch's `/docs` directory; only the documentation website is published there, not the locally running client.
+
 Account credentials, OAuth tokens, and the local cache belong to this computer. Windows DPAPI is used for protected credential/data storage; the vault is tied to this Windows user account. Keep a separate copy of anything essential on the mail provider itself. A Git backup of Harbor Mail is a source-code backup, not an email or credential backup.
 
 Local runtime data is stored in the ignored **.maildata** directory by default. The source repository deliberately excludes runtime data, certificates, keys, logs, .env files, and caches. Never force-add those files to Git. If you move the source folder to another PC, reconnect accounts there.
