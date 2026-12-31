@@ -2,6 +2,22 @@
 
 A private, local Windows email workspace with a unified inbox for Gmail, iCloud Mail, Outlook, and Proton Mail through Bridge. Harbor Mail runs on your own computer and opens in your normal browser. It is not a hosted webmail service.
 
+## Job correspondence
+
+Open **Jobs** for likely applications, recruiter conversations, interviews and offers across recent synced mail, including Sent and Archive. Select a stage or **Follow-up due**. Open a message and choose **Track job**, or use the pencil to edit a suggestion without marking it read. Save a role, stage, notes and optional follow-up date. Due items rise to the top and the Jobs button counts them. Dates use the viewing device's local calendar. Reminders appear inside the app only.
+
+Tracking is per message. Suggestions can be wrong. Dismiss an incorrect suggestion or restore it under Ignored. Stop tracking removes the saved record and its notes. The original email may still be suggested. Saved summaries remain searchable after a message leaves the recent sync window. Opening an older saved summary opens its tracking details. Disconnecting an account removes its saved tracking records.
+
+## Optional phone access
+
+1. Connect the PC and your phone to [Tailscale](https://tailscale.com/download) with the same personal account. Keep the PC awake and online. Use an untagged PC and enable HTTPS for Serve if prompted. Tailscale HTTPS certificates publish the device DNS name in public certificate transparency logs. Choose a non-sensitive name.
+2. Close any running Harbor Mail terminal. Double-click **Launch with Phone.cmd**. The original launcher stays local-only. Phone mode uses Tailscale Serve in the foreground on HTTPS port 8443. It leaves existing mappings on that port alone. Never use Funnel or a public tunnel for this setup.
+3. Wait for Serve to confirm the private URL. Open that URL directly in Safari, or use the [GitHub Pages launcher](https://coding-oafs.github.io/HarborMail/open/) to navigate there. Check the hostname against your PC. The public site accepts only the address.
+4. From the private page, tap Share, Add to Home Screen, then Add. Open the icon and enter the 20-character pairing key from your PC. The private browser stores it until forgotten or cleared. Restarting the PC app invalidates previous keys. Use **Forget this device** in the sidebar to clear the current browser's key.
+5. Leave the terminal running. Manage account connections on the desktop. If access fails, check that both devices are online with the same Tailscale login, HTTPS and the port are allowed, and that Serve is still running. If Windows denies Tailscale access, open Tailscale on the PC and check its connection before launching again.
+
+GitHub Pages hosts a static launcher and policy. Your PC serves the actual inbox. This setup does not provide offline mail or access while the PC sleeps.
+
 ## Start Harbor Mail
 
 1. Open the HarborMail folder.
@@ -116,4 +132,5 @@ Run the offline tests from the HarborMail folder using Python 3.11 or later:
 python -m unittest discover -s tests -v
 node tests/test_smart.js
 node tests/test_reader.js
+node tests/test_jobs.js
 ```

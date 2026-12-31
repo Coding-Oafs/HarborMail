@@ -42,7 +42,7 @@ def main():
     :root{color-scheme:light;--bg:#f1f5f5;--paper:#fff;--ink:#20313b;--subtle:#5a6e77;--accent:#246a74;--line:#d7e2e4;--code:#eef5f5}
     @media(prefers-color-scheme:dark){:root{color-scheme:dark;--bg:#111c25;--paper:#1b2933;--ink:#edf6f7;--subtle:#aebec5;--accent:#7dced0;--line:#344c56;--code:#293e49}}
     *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.75 system-ui,-apple-system,"Segoe UI",sans-serif}
-    header{border-bottom:1px solid var(--line);background:var(--paper)}.topbar{max-width:880px;margin:auto;padding:18px 24px;display:flex;align-items:center;justify-content:space-between;gap:16px}
+    header{border-bottom:1px solid var(--line);background:var(--paper)}.topbar{max-width:880px;margin:auto;padding:18px 24px;display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;gap:16px}
     .brand{font-size:20px;letter-spacing:-.045em;font-weight:800;color:var(--accent);text-decoration:none}.topbar>a:last-child{font-size:13px;font-weight:650;color:var(--subtle)}
     article{max-width:824px;background:var(--paper);padding:54px 60px;border:1px solid var(--line);border-radius:18px;margin:44px auto 30px}
     h1{font-size:clamp(32px,5vw,46px);letter-spacing:-.045em;line-height:1.12;margin:0 0 22px}h2{font-size:23px;letter-spacing:-.025em;line-height:1.3;padding-top:24px;border-top:1px solid var(--line);margin:34px 0 12px}
@@ -54,7 +54,7 @@ def main():
   </style>
 </head>
 <body>
-  <header><div class="topbar"><a class="brand" href="./">harbor mail</a><a href="https://github.com/Coding-Oafs/HarborMail">Project on GitHub</a></div></header>
+  <header><div class="topbar"><a class="brand" href="./">harbor mail</a><a href="https://github.com/Coding-Oafs/HarborMail">Project on GitHub</a><a href="./open/">Open Harbor Mail</a></div></header>
   <main><article aria-label="Harbor Mail privacy policy">
     __BODY__
   </article></main>

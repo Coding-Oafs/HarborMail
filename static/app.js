@@ -3,8 +3,8 @@ const $ = id => document.getElementById(id);
 const providerTitles = {gmail:"Gmail", icloud:"iCloud", outlook:"Outlook", proton:"Proton"};
 const providerLetters = {gmail:"G", icloud:"i", outlook:"O", proton:"P"};
 const smart = window.HarborSmart;
-const folderTitles = {inbox:"Unified inbox", unread:"Unread", starred:"Starred", sent:"Sent", archive:"Archive", trash:"Trash", ...smart.labels};
-const state = {accounts:[],messages:[],demo:false,last_sync:null};
+const folderTitles = {jobs:"Job search",inbox:"Unified inbox", unread:"Unread", starred:"Starred", sent:"Sent", archive:"Archive", trash:"Trash", ...smart.labels};
+const state = {jobs:{},accounts:[],messages:[],demo:false,last_sync:null};
 let selectedAccount="",folder="inbox",filter="all",query="",order="newest";
 let selectedId="",detail=null,loadingDetail=false,readSequence=0;
 let readController=null,readSlow=false;
@@ -90,8 +90,8 @@ chooseTheme(savedTheme());
 matchMedia("(prefers-color-scheme: dark)").addEventListener("change",()=>{if(savedTheme()==="auto")chooseTheme("auto")});
 document.querySelectorAll("[data-theme-choice]").forEach(b=>b.addEventListener("click",()=>chooseTheme(b.dataset.themeChoice)));
 function closeMobileMenu(){document.body.classList.remove("sidebar-open");$("mobileBackdrop").hidden=true}
-function selectFolder(next){folder=next;if(!smart.isSmart(next))selectedAccount="";if(next==="focus")order="priority";filter="all";query="";$("search").value="";closeMobileMenu();renderAll(true)}
-function selectAccount(id){selectedAccount=selectedAccount===id?"":id;if(!smart.isSmart(folder))folder="inbox";filter="all";query="";$("search").value="";closeMobileMenu();renderAll(true)}
+function selectFolder(next){closeReader();folder=next;$("jobFilter").value="";if(next!=="jobs"&&!smart.isSmart(next))selectedAccount="";if(next==="focus")order="priority";filter="all";query="";$("search").value="";closeMobileMenu();renderAll(true)}
+function selectAccount(id){closeReader();selectedAccount=selectedAccount===id?"":id;if(folder!=="jobs"&&!smart.isSmart(folder))folder="inbox";filter="all";query="";$("search").value="";closeMobileMenu();renderAll(true)}
 function setStatus(message,kind=""){const n=$("connection");n.className="connection "+kind;n.lastElementChild.textContent=message;n.title=message}
 function renderStatus(){
   $("demoTop").hidden=!state.demo;
@@ -106,13 +106,17 @@ function renderStatus(){
 }
 function renderSidebar(){
   document.querySelectorAll("[data-folder]").forEach(b=>{
-    const active=(!selectedAccount||smart.isSmart(folder))&&b.dataset.folder===folder;
+    const active=(!selectedAccount||smart.isSmart(folder)||folder==="jobs")&&b.dataset.folder===folder;
     b.classList.toggle("active",active);b.setAttribute("aria-current",active?"page":"false");
     if(smart.isSmart(b.dataset.folder)){
       const count=state.messages.filter(m=>(!selectedAccount||m.account_id===selectedAccount)&&smart.matches(m,b.dataset.folder)).length;
       b.querySelector(".smart-count").textContent=count?String(count):"";
     }
   });
+  const due=Jobs.list(state,"","Due").length;
+  $("dueCount").textContent=due||"";
+  $("quickJobs").title=due?due+" follow-ups due":"Job search";
+  $("jobsCount").textContent=Jobs.list(state,selectedAccount).length||"";
   const unread=state.messages.filter(m=>m.folder==="inbox"&&!m.read).length;
   const starred=state.messages.filter(m=>m.starred&&m.folder!=="trash").length;
   $("inboxCount").textContent=unread?String(unread):"";$("unreadCount").textContent=unread?String(unread):"";$("starredCount").textContent=starred?String(starred):"";
@@ -130,16 +134,21 @@ function renderSidebar(){
 }
 function filteredMessages(){
   let out=state.messages.filter(m=>!selectedAccount||m.account_id===selectedAccount);
-  if(folder==="unread")out=out.filter(m=>m.folder==="inbox"&&!m.read);
+  if(folder==="jobs")out=Jobs.list(state,selectedAccount,$("jobFilter").value);
+  else if(folder==="unread")out=out.filter(m=>m.folder==="inbox"&&!m.read);
   else if(folder==="starred")out=out.filter(m=>m.starred&&m.folder!=="trash");else if(smart.isSmart(folder))out=out.filter(m=>smart.matches(m,folder));else out=out.filter(m=>m.folder===folder);
   if(filter==="unread")out=out.filter(m=>!m.read);
   if(query){
-    const q=query.toLowerCase();out=out.filter(m=>[m.sender,m.sender_email,m.subject,m.snippet,address(m.to),getAccount(m.account_id)?.email,accountName(getAccount(m.account_id))].some(x=>String(x||"").toLowerCase().includes(q)));
+    const q=query.toLowerCase();out=out.filter(m=>[state.jobs?.[m.id]?.role,state.jobs?.[m.id]?.notes,m.sender,m.sender_email,m.subject,m.snippet,address(m.to),getAccount(m.account_id)?.email,accountName(getAccount(m.account_id))].some(x=>String(x||"").toLowerCase().includes(q)));
   }
-  return out.sort((a,b)=>smart.compare(a,b,order));
+  return out.sort((a,b)=>(folder==="jobs"?Number(Jobs.due(state.jobs[b.id]))-Number(Jobs.due(state.jobs[a.id])):0)||smart.compare(a,b,order));
 }
 function renderMessages(resetScroll=false){
   const list=$("messages"),scroll=resetScroll?0:list.scrollTop,account=getAccount(selectedAccount);
+  $("jobFilters").hidden=folder!=="jobs";
+  $("dueOnly").textContent=Jobs.list(state,selectedAccount,"Due").length+" due";
+  $("dueOnly").classList.toggle("active",$("jobFilter").value==="Due");
+  $("search").placeholder=folder==="jobs"?"Search roles, notes and mail":"Search emails";
   $("accountContext").textContent=account?accountName(account).toUpperCase()+" ACCOUNT":"ALL ACCOUNTS";
   $("folderTitle").textContent=account&&folder==="inbox"?"Inbox":folderTitles[folder]||"Inbox";
   $("filterAll").classList.toggle("active",filter==="all");$("filterUnread").classList.toggle("active",filter==="unread");
@@ -151,14 +160,17 @@ function renderMessages(resetScroll=false){
     if(!state.accounts.length&&!state.demo){
       empty.append(el("strong","",connected?"Your inbox is ready":"Launch Harbor Mail"),el("p","",connected?"Connect an account and your messages will appear here.":"Start the local service from the Windows launcher."));
       if(connected)empty.append(button("secondary","Connect your first account","plus",()=>openAccount(),"Add account"));
-    }else if(query){empty.append(el("strong","","No matching messages"),el("p","","Try a different sender, subject, or search term."))}
+    }else if(folder==="jobs"&&!query){empty.append(el("strong","","No matching job mail"),el("p","","Open any email and choose Track job to save a role, notes and a follow-up date."))}
+    else if(query){empty.append(el("strong","","No matching messages"),el("p","","Try a different sender, subject, or search term."))}
     else{empty.append(el("strong","","Nothing here yet"),el("p","","Messages in this view will appear as they sync."))}
     list.append(empty);return;
   }
   const frag=document.createDocumentFragment();
   for(const m of messages){
     const a=getAccount(m.account_id),row=el("article","message-row"+(!m.read?" unread":"")+(m.id===selectedId?" selected":""));
-    const classification=m.folder==="inbox"?smart.badge(m):null;
+    const stage=jobStage(m),job=state.jobs?.[m.id],due=Jobs.due(job);
+    const classification=stage?{kind:due?"action":"priority",label:(job?"":"Suggested · ")+stage+(job?.due?" · "+(due?"Due ":"Follow up ")+job.due:"")}:m.folder==="inbox"?smart.badge(m):null;
+    if(stage)row.dataset.stage=stage;
     if(classification)row.classList.add("smart-"+classification.kind);
     row.setAttribute("role","listitem");row.tabIndex=0;row.setAttribute("aria-label",(m.read?"":"Unread, ")+(m.sender||m.sender_email||"Sender")+", "+(m.subject||"No subject"));
     const head=el("div","message-head");
@@ -171,9 +183,11 @@ function renderMessages(resetScroll=false){
     const star=button("star-small"+(m.starred?" active":""),m.starred?"Remove star":"Star message","star",e=>{e.stopPropagation();doAction(m.id,"star",!m.starred)});
     star.setAttribute("aria-pressed",String(!!m.starred));actions.append(star);meta.append(tag,actions);
     row.append(head,el("div","message-subject",m.subject||"(No subject)"),el("div","message-snippet",m.snippet||"Open message"));
-    if(classification){const badge=el("span","smart-badge "+classification.kind,classification.label);badge.title="Suggested category based on message information";row.append(badge)}
+    if(folder==="jobs"&&job?.role)row.append(el("strong","job-role",job.role));
+    if(m.missing){star.hidden=true;row.append(el("span","job-role","Saved summary · edit details"))}
+    if(classification){const badge=el("span","smart-badge "+classification.kind,classification.label);badge.title="Suggested category based on message information";if(stage){badge.title="Edit job tracking";const edit=button("job-edit","Edit job tracking","compose",e=>{e.stopPropagation();showJob(m)});meta.insertBefore(badge,actions);actions.prepend(edit)}else meta.insertBefore(badge,actions)}
     row.append(meta);
-    row.addEventListener("click",()=>openMessage(m.id));row.addEventListener("keydown",e=>{if((e.key==="Enter"||e.key===" ")&&e.target===row){e.preventDefault();openMessage(m.id)}});
+    row.addEventListener("click",()=>m.missing?showJob(m):openMessage(m.id));row.addEventListener("keydown",e=>{if((e.key==="Enter"||e.key===" ")&&e.target===row){e.preventDefault();m.missing?showJob(m):openMessage(m.id)}});
     frag.append(row);
   }
   list.append(frag);list.scrollTop=scroll;
@@ -216,6 +230,8 @@ function renderReader(){
   $("readerLoadStatus").hidden=!issue;$("readerLoadText").textContent=issue;
   $("retryMessage").hidden=loadingDetail||!issue;
   $("readerProvider").replaceChildren(providerDot(account?.provider),el("span","",(state.demo?"Sample message Â· ":"")+accountName(account)));
+  $("trackJob").hidden=!getMessage(m.id);
+  $("trackJob").lastElementChild.textContent=state.jobs?.[m.id]&&jobStage(m)?jobStage(m)+" · Edit":"Track job";
   $("readerSubject").textContent=m.subject||"(No subject)";
   const name=m.sender||m.sender_email||"?";
   $("readerAvatar").textContent=name.replace(/^[^\p{L}\p{N}]+/u,"").split(/[\s@.]+/).slice(0,2).map(v=>v[0]||"").join("").toUpperCase().slice(0,2)||"?";
@@ -255,6 +271,7 @@ function renderAll(resetScroll=false){
   renderStatus();renderSidebar();renderMessages(resetScroll);renderReader();renderSettingsAccounts();$("compose").disabled=!state.accounts.length;
 }
 async function refreshState(){
+  if(phoneMode&&!token)return false;
   if(refreshPromise)return refreshPromise;
   refreshPromise=(async()=>{
     try{
@@ -265,7 +282,7 @@ async function refreshState(){
       for(const [id,item] of recentDetails)if(item.expires<=Date.now()||!getMessage(id))recentDetails.delete(id);
       if(detail&&!getAccount(detail.account_id)){readController?.abort();selectedId="";detail=null;loadingDetail=false;readSlow=false;readSequence++}
       connected=true;renderAll();return true;
-    }catch(err){connected=false;renderAll();if(!token)showToast(err.message,true);return false}
+    }catch(err){connected=false;if(phoneMode&&err.status===403)pair();renderAll();if(!token&&!phoneMode)showToast(err.message,true);return false}
     finally{refreshPromise=null}
   })();
   return refreshPromise;
@@ -288,6 +305,7 @@ async function openMessage(id,force=false){
   const m=getMessage(id)||(detail?.id===id?detail:null);if(!m)return;
   if(!force&&selectedId===id&&(loadingDetail||detail?.id===id&&!detail.load_error)){document.body.classList.add("reader-open");return}
   readController?.abort();readSlow=false;
+  document.querySelector(".reader-scroll")?.scrollTo(0,0);
   selectedId=id;detail={...m,load_error:"",attachments_error:""};loadingDetail=true;document.body.classList.add("reader-open");renderMessages();renderReader();
   const seq=++readSequence,controller=new AbortController();readController=controller;
   let timedOut=false;
@@ -499,6 +517,67 @@ document.addEventListener("keydown",e=>{
   if(e.key==="Escape"&&!document.querySelector("dialog[open]")){if(document.body.classList.contains("sidebar-open"))closeMobileMenu();else if(selectedId)closeReader()}
   if((e.ctrlKey||e.metaKey)&&e.key==="k"&&!document.querySelector("dialog[open]")){e.preventDefault();closeReader();$("search").focus()}
 });
+let editingJob="";
+function jobStage(m){const j=state.jobs?.[m.id];return j?.stage==="Ignore"?"":j?.stage||Jobs.suggest(m)}
+function showJob(m){
+  editingJob=m.id;
+  const j=state.jobs?.[m.id];
+  $("jobSubject").textContent=m.subject;
+  $("jobContext").textContent=(m.missing?"Saved summary Â· Outside recent mail Â· ":"")+m.sender+" Â· "+fmtDate(m.date,true)+(m.missing?" â€” "+m.snippet:"");
+  $("jobRole").value=j?.role||"";
+  $("jobNotes").value=j?.notes||"";
+  $("jobStage").value=jobStage(m)||"Applied";
+  $("jobDate").value=j?.due||"";
+  $("jobIgnore").hidden=!!j;
+  $("jobRemove").hidden=!j;
+  $("jobRemove").textContent=j?.stage==="Ignore"?"Restore":"Stop tracking";
+  $("jobError").textContent="";
+  $("jobEditor").showModal();
+}
+async function saveJob(stage){
+  const id=editingJob;
+  if(stage==="Remove"&&state.jobs?.[id]?.stage!=="Ignore"&&!confirm("Remove the saved job notes and follow-up? Your email will stay in its mailbox."))return;
+  try{
+    $("jobSave").disabled=true;
+    await api("/api/job",{method:"POST",body:{id,stage,role:$("jobRole").value,due:$("jobDate").value,notes:$("jobNotes").value}});
+    $("jobEditor").close();
+    if(refreshPromise)await refreshPromise;
+    await refreshState();renderAll();
+    showToast(stage==="Remove"?"Tracking entry removed.":stage==="Ignore"?"Dismissed from job search.":"Job saved.");
+  }catch(e){$("jobError").textContent=e.message}finally{$("jobSave").disabled=false}
+}
+$("jobForm").onsubmit=e=>{e.preventDefault();saveJob($("jobStage").value)};
+$("jobIgnore").onclick=()=>saveJob("Ignore");
+$("jobRemove").onclick=()=>saveJob("Remove");
+$("jobFilter").onchange=()=>renderMessages(true);
+$("dueOnly").onclick=()=>{$("jobFilter").value=$("jobFilter").value==="Due"?"":"Due";renderMessages(true)};
+$("quickJobs").onclick=()=>{selectedAccount="";selectFolder("jobs")};
+$("trackJob").onclick=()=>{const m=getMessage(selectedId);if(m)showJob(m)};
+const phoneMode=location.protocol==="https:"&&location.hostname.endsWith(".ts.net");
+function pair(){
+  token="";recentDetails.clear();closeReader();Object.assign(state,{accounts:[],messages:[],jobs:{},demo:false});renderAll();
+  try{localStorage.removeItem("harbor-pair")}catch(_){}
+  if(!$("pairDialog").open)$("pairDialog").showModal();
+}
+if(phoneMode){
+  document.body.classList.add("phone-mode");
+  $("unpair").hidden=false;
+  $("unpair").onclick=()=>{localStorage.removeItem("harbor-pair");location.reload()};
+  $("pairDialog").oncancel=e=>e.preventDefault();
+  $("pairForm").onsubmit=async e=>{
+    e.preventDefault();token=$("pairKey").value.trim().toLowerCase();
+    if(!/^[0-9a-f]{20}$/.test(token)){token="";$("pairError").textContent="Enter the 20 characters shown on your PC.";return}
+    try{
+      await api("/api/state");
+      try{localStorage.setItem("harbor-pair",token)}catch(_){}
+      $("pairKey").value="";$("pairDialog").close();await refreshState();
+    }catch(_){token="";$("pairError").textContent="Check your key and confirm that your PC is online."}
+  };
+  try{token=localStorage.getItem("harbor-pair")||""}catch(_){token=""}
+  if(!token)pair();
+}
+
+
 renderAll();
 refreshState();
 setInterval(refreshState,10000);

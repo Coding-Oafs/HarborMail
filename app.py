@@ -140,6 +140,9 @@ def demo_data():
         ('gmail','Trail Supply','orders@example.com','Order confirmation | Your receipt','Thanks for your order. Your receipt is ready.',False,False),
         ('outlook','Morgan Park','morgan@example.com','Action required: Confirm the meeting by Friday','Please confirm your availability by Friday afternoon.',False,False),
     ])
+    seeds.extend([
+        ('outlook','Riley Park','recruiting@example.com','Interview invitation | GIS Analyst','Please confirm your availability for a first interview.',False,False),
+        ('gmail','Harbor Health','careers@example.org','We received your application for Data Analyst','Thank you for applying. We will follow up soon.',True,False)])
     messages = {}
     for i,(p,s,e,sub,b,read,star) in enumerate(seeds):
         item = {'id':'demo-'+str(i),'account_id':'sample-'+p,'folder':'inbox','sender':s,'sender_email':e,'to':next(a['email'] for a in accounts if a['provider']==p),'subject':sub,'snippet':b.replace('\n',' ')[:155],'body':b,'date':(dt.datetime.now(dt.timezone.utc)-dt.timedelta(hours=i*5+1)).isoformat(),'read':read,'starred':star,'has_attachments':False,'attachments':[]}
@@ -163,6 +166,7 @@ class MailService:
         self.auth_locks = {}
         self.reader_limits = {}
         self.auth_paused = set()
+        self.demo_jobs = {}
         self.demo_accounts,self.demo_messages = demo_data()
         self.auth = AuthManager(self.add_account)
         self.wake = threading.Event()
@@ -213,6 +217,9 @@ class MailService:
             self.vault.data['accounts'].pop(id)
             self.vault.data['cache'].pop(id,None)
             self.status.pop(id,None)
+            jobs = self.vault.data.get('jobs', {})
+            for key in [k for k,v in jobs.items() if v['account_id']==id]:
+                del jobs[key]
             self.auth_paused.discard(id)
             self.vault.save()
 
@@ -282,7 +289,33 @@ class MailService:
             else:
                 accounts = [{**a,**self.status.get(a['id'],{'status':'waiting'})} for a in self.vault.data['accounts'].values()]
                 messages = [m for items in self.vault.data['cache'].values() for m in items]
-            return {'accounts':[public_dict(a,ACCOUNT_PUBLIC) for a in accounts],'messages':[public_dict(m,MESSAGE_PUBLIC) for m in sorted(messages,key=lambda m:m.get('date',''),reverse=True)],'demo':self.vault.data['demo'],'last_sync':max((a.get('last_sync','') for a in accounts),default='')}
+            jobs = self.demo_jobs if self.vault.data['demo'] else self.vault.data.get('jobs', {})
+            return {'jobs':copy.deepcopy(jobs),'accounts':[public_dict(a,ACCOUNT_PUBLIC) for a in accounts],'messages':[public_dict(m,MESSAGE_PUBLIC) for m in sorted(messages,key=lambda m:m.get('date',''),reverse=True)],'demo':self.vault.data['demo'],'last_sync':max((a.get('last_sync','') for a in accounts),default='')}
+
+    def track_job(self, body):
+        ident = str(body.get('id',''))
+        stage = body.get('stage')
+        if stage not in ('Applied','Recruiter','Interview','Offer','Closed','Ignore','Remove'):
+            raise UserError('Choose a valid job stage.')
+        due = str(body.get('due') or '')
+        if due:
+            try: due = dt.date.fromisoformat(due).isoformat()
+            except ValueError: raise UserError('Choose a valid follow-up date.') from None
+        with self.vault.lock:
+            demo = self.vault.data['demo']
+            jobs = self.demo_jobs if demo else self.vault.data.setdefault('jobs',{})
+            previous = jobs.get(ident)
+            if previous is None:
+                msg = self.find(ident)
+            else:
+                msg = previous['summary']
+            if stage=='Remove':
+                jobs.pop(ident,None)
+            else:
+                jobs[ident] = {'account_id':msg['account_id'], 'summary':public_dict(msg,MESSAGE_PUBLIC),
+                    'stage':stage, 'due':due if stage not in ('Ignore','Closed') else '',
+                    'role':str(body.get('role') or '').strip()[:150], 'notes':str(body.get('notes') or '')[:2000]}
+            if not demo: self.vault.save()
 
     def set_demo(self,value):
         with self.vault.lock:
@@ -412,7 +445,17 @@ class Handler(BaseHTTPRequestHandler):
         parsed=urllib.parse.urlsplit(self.path)
         path,query=parsed.path,urllib.parse.parse_qs(parsed.query)
         param=lambda name: query.get(name,[''])[0]
-        if self.headers.get('Host')!=self.server.host_header:
+        remote = getattr(self.server,'mobile',None)
+        if remote:
+            if (self.headers.get_all('Host') != [remote['host']] or
+                self.headers.get_all('Tailscale-User-Login') != [remote['login']]):
+                return self.respond(403,{'error':'Private device access denied.'})
+            if path.startswith('/api/') and (method,path) not in {
+                ('GET','/api/state'),('GET','/api/message'),('GET','/api/attachment'),
+                ('POST','/api/job'),('POST','/api/send'),('POST','/api/action'),('POST','/api/sync')}:
+                return self.respond(403,{'error':'Manage accounts on the desktop.'})
+            if path.startswith('/oauth/'): return self.respond(403,{'error':'Desktop only.'})
+        elif self.headers.get('Host')!=self.server.host_header:
             return self.respond(403,{'error':'Invalid local host.'})
         if path=='/oauth/google' and method=='GET':
             ok=service.auth.google_callback(query)
@@ -420,13 +463,15 @@ class Handler(BaseHTTPRequestHandler):
             return self.respond(200,page.encode(),'text/html; charset=utf-8')
         if not path.startswith('/api/'):
             if method!='GET': return self.respond(405,{'error':'Method not allowed.'})
-            files={'/':'index.html','/index.html':'index.html','/styles.css':'styles.css','/app.js':'app.js','/smart.js':'smart.js'}
+            files={'/':'index.html','/index.html':'index.html','/styles.css':'styles.css','/app.js':'app.js','/smart.js':'smart.js','/jobs.js':'jobs.js','/icon.png':'icon.png','/mail.webmanifest':'mail.webmanifest'}
             if path not in files: return self.respond(404,{'error':'Not found.'})
             file=ROOT/'static'/files[path]
-            return self.respond(200,file.read_bytes(),(mimetypes.guess_type(file)[0] or 'application/octet-stream')+'; charset=utf-8')
+            mime = {'.webmanifest':'application/manifest+json','.js':'text/javascript'}.get(file.suffix) or mimetypes.guess_type(file)[0] or 'application/octet-stream'
+            return self.respond(200,file.read_bytes(),mime)
         if not secrets.compare_digest(self.headers.get('X-Harbor-Token',''), self.server.token):
             return self.respond(403,{'error':'Open Harbor Mail from its local launcher again.'})
         origin=self.headers.get('Origin')
+        if remote and method!='GET' and not origin: return self.respond(403,{'error':'Missing origin.'})
         if origin and origin!=self.server.base_url: return self.respond(403,{'error':'Invalid origin.'})
         if method=='GET':
             if path=='/api/state': return self.respond(200,service.state())
@@ -442,7 +487,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.respond(200,{'ok':True})
         elif method=='POST':
             body=self.read_json()
-            if path in ('/api/accounts','/api/accounts/reconnect'):
+            if path=='/api/job': service.track_job(body)
+            elif path in ('/api/accounts','/api/accounts/reconnect'):
                 account=service.reconnect_input(body) if path.endswith('/reconnect') else account_input(body)
                 if account['auth']=='oauth': return self.respond(200,service.auth.begin(account,self.server.base_url))
                 service.add_account(account)
@@ -480,6 +526,7 @@ def main():
     parser.add_argument('--data-dir',default=str(ROOT/'.maildata'))
     parser.add_argument('--port',type=int,default=0)
     parser.add_argument('--no-browser',action='store_true')
+    parser.add_argument('--phone',action='store_true')
     args=parser.parse_args()
     try:
         vault=Vault(args.data_dir)
@@ -495,6 +542,10 @@ def main():
         print('Harbor Mail is running. Keep this window open to receive new messages.',flush=True)
         print('Open this local address in your browser:',url,flush=True)
         if not args.no_browser: threading.Thread(target=webbrowser.open,args=(url,),daemon=True).start()
+        if args.phone:
+            from phone import start_phone
+            try: start_phone(service,make_server)
+            except Exception as exc: print('Phone mode unavailable:',exc,flush=True)
         try: server.serve_forever()
         except KeyboardInterrupt: pass
         finally: service.finished.set(); service.wake.set(); server.server_close(); lockfile.close()

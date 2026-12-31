@@ -20,6 +20,12 @@ Recently opened formatted messages may be retained temporarily in browser memory
 
 Harbor Mail does not include advertising, tracking analytics, or developer-operated cloud storage for your mailbox. The project does not sell your personal information or use your messages for advertising or AI training. Mail and credentials are not uploaded to the project's GitHub repository by the application. Smart views use local, rule-based classification of message summaries and available provider metadata. The classification does not send messages to an external AI or analytics service. The browser may also retain your message-sort preference.
 
+## Job tracking and optional phone access
+
+Job suggestions are computed on the viewing device from recent mail. When you save or dismiss a message in Job search, Harbor Mail retains a message summary, stage, and any role, notes or follow-up date in the Windows vault. These records can remain after the summary leaves the ordinary sync window. Stop tracking, restore a dismissed suggestion, or disconnect the account to remove the associated record.
+
+Optional phone mode lets devices with the same Tailscale identity and the current pairing key access the mailbox through Tailscale Serve. Tailscale processes network and device information under its own privacy practices. The private browser stores a pairing key locally. Forget this device clears the saved key in that browser, and restarting Harbor Mail invalidates old keys. The GitHub Pages launcher processes the private address in the browser for navigation. It does not request a pairing key or email credentials. Mail content is served by your PC.
+
 ## Sharing with other services
 
 Harbor Mail communicates directly with the providers you connect, including Microsoft, Google, Apple, and Proton Mail Bridge, to authenticate and perform the email functions you select. When you send an email, its contents are shared with the sending provider and intended recipients, and may pass through their mail systems. These providers handle data under their own privacy policies. The public documentation site, repository, and any support interactions on GitHub are subject to [GitHub's privacy practices](https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement). The policy webpage itself contains no advertising or third-party analytics scripts.

@@ -331,3 +331,57 @@ dialog::backdrop{background:rgba(11,23,35,.52);backdrop-filter:blur(2px)}
 .reader-load-status span{flex:1;min-width:130px}
 .reader-load-status .secondary{font-size:11px;padding:6px 10px;min-height:30px}
 .sort-label svg{fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
+
+/* Job search and compact mail navigation */
+.job-shortcut,#dueOnly{color:var(--accent);background:var(--accent-soft);font-weight:650;font-size:12px;padding:8px 11px;border-radius:9px;min-height:36px}
+.job-shortcut:hover,#dueOnly.active{background:var(--accent);color:var(--accent-text)}
+#dueCount:empty{display:none}
+#dueCount{color:var(--danger);background:var(--danger-soft);padding:2px 6px;border-radius:10px}
+#trackJob{float:right;margin:0 0 12px 12px}
+.reader-provider{min-height:35px}
+.reader-subject{clear:both}
+#jobFilters{display:flex;align-items:center;gap:8px;margin-top:12px}
+#jobFilter,.job-fields input,.job-fields select,.job-fields textarea{border-radius:8px;border:1px solid var(--line-strong);background:var(--surface-soft);color:var(--text);padding:10px;min-width:0;width:100%}
+#jobFilter{flex:1;font-size:12px}
+.job-fields,.job-fields label{display:grid;gap:12px;min-width:0}
+.job-fields label{gap:5px;font-weight:600;font-size:13px;color:var(--sub)}
+.job-fields label>*{font-weight:400}
+.job-fields strong,.job-fields span,.job-role{overflow-wrap:anywhere}
+.job-fields span,.job-role{color:var(--sub);font-size:12px}
+.job-fields textarea{resize:vertical}
+#jobError,#pairError{color:var(--danger)}
+#jobRemove,#jobIgnore{margin-right:auto;color:var(--sub)}
+.job-edit{padding:5px;border-radius:6px;color:var(--accent)}
+.job-edit:hover{background:var(--accent-soft)}
+.message-meta .smart-badge{align-self:center;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;flex-shrink:0;max-width:64%}
+.message-meta .account-tag{flex:1}
+.message-meta-actions{flex:none}
+.folder .smart-symbol:not(.counter){flex:0 0 18px}
+.sidebar .folder{height:35px}
+.sidebar .nav-title{margin-top:16px}
+.sidebar .compose-button{margin-bottom:0}
+.phone-mode :is(#addAccountSide,#settingsAdd,#readerConnect,#demoToggle,#emptyAdd,.account-actions,.privacy){display:none!important}
+@media(max-width:630px){
+  .topbar{padding:0 9px}.brand{gap:5px}.brand-name{font-size:17px}.brand-mark{display:none}
+  .job-shortcut{padding:7px;gap:4px}
+  .topbar-actions .connection{display:none}
+  .topbar-actions .icon-button{width:35px}
+  .message-row{padding:13px 15px;gap:5px}
+  .message-row .message-sender,.message-row .message-subject{font-size:14px}
+  .message-row .star-small,.job-edit{width:32px;height:34px}
+  .message-meta-actions{gap:1px}
+  .reader-toolbar .tool{min-height:40px;min-width:36px}
+  .reader-scroll{padding:15px 14px calc(28px + env(safe-area-inset-bottom))}
+  input,textarea,.job-fields label>*,.search-field input{font-size:16px}
+  .reader-subject{font-size:22px;margin-bottom:16px}
+  .sidebar{width:min(86vw,310px);padding-bottom:calc(26px + env(safe-area-inset-bottom))}
+  .sidebar .folder{height:40px}
+  .email-frame{height:68dvh}
+  .dialog-footer{flex-wrap:wrap}
+}
+
+.message-row[data-stage=Interview] .smart-badge.priority{background:color-mix(in srgb,#9873ed 17%,var(--surface));color:color-mix(in srgb,#9667e8 62%,var(--text))}
+.message-row[data-stage=Offer] .smart-badge.priority{background:color-mix(in srgb,var(--green) 12%,var(--surface));color:var(--green)}
+.message-row[data-stage=Closed] .smart-badge.priority{color:var(--sub);background:var(--hover)}
+.message-row[data-stage=Closed]:not(.selected){box-shadow:none}
+.message-meta:has(.job-edit) .smart-badge{max-width:calc(100% - 105px)}

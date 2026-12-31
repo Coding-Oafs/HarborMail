@@ -8,10 +8,14 @@
   <title>Harbor Mail — Your inbox, together</title>
   <link rel="stylesheet" href="/styles.css">
   <script src="/smart.js" defer></script>
+  <link rel="manifest" href="/mail.webmanifest">
+  <link rel="apple-touch-icon" href="/icon.png">
+  <script src="/jobs.js" defer></script>
   <script src="/app.js" defer></script>
 </head>
 <body>
   <svg xmlns="http://www.w3.org/2000/svg" class="icons" aria-hidden="true">
+    <symbol id="i-case" viewBox="0 0 24 24"><rect x="2" y="7" width="20" height="14" rx="3"/><path d="M8 7V4h8v3M2 12q10 4 20 0M12 12v4"/></symbol>
     <symbol id="i-mail" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="3"/><path d="m4 7 8 6 8-6"/></symbol>
     <symbol id="i-inbox" viewBox="0 0 24 24"><path d="M4 3h16l2 12h-6l-2 3h-4l-2-3H2L4 3Z"/><path d="M2 15v5h20v-5"/></symbol>
     <symbol id="i-star" viewBox="0 0 24 24"><path d="m12 3 2.8 5.8 6.4 1-4.6 4.5 1.1 6.4-5.7-3-5.7 3 1.1-6.4L2.8 9.8l6.4-1L12 3Z"/></symbol>
@@ -45,6 +49,7 @@
     <div class="topbar-actions">
       <span id="demoTop" class="demo-badge" hidden>Sample data</span>
       <span id="connection" class="connection"><span class="status-dot"></span><span>Connecting…</span></span>
+      <button id="quickJobs" class="job-shortcut" title="Job search"><svg><use href="#i-case"/></svg> Jobs <span id="dueCount"></span></button>
       <button class="icon-button" id="refresh" title="Refresh all accounts" aria-label="Refresh all accounts"><svg><use href="#i-refresh"/></svg></button>
       <button class="icon-button" id="settings" title="Settings" aria-label="Settings"><svg><use href="#i-gear"/></svg></button>
     </div>
@@ -55,6 +60,7 @@
       <div class="nav-title">MAILBOX</div>
       <nav id="folders" class="folder-list" aria-label="Mailbox">
         <button data-folder="inbox" class="folder active"><svg><use href="#i-inbox"/></svg><span>Unified inbox</span><span id="inboxCount" class="counter"></span></button>
+        <button data-folder="jobs" class="folder"><svg><use href="#i-case"/></svg><span>Job search</span><span id="jobsCount" class="counter"></span></button>
         <button data-folder="unread" class="folder"><svg><use href="#i-unread"/></svg><span>Unread</span><span id="unreadCount" class="counter"></span></button>
         <button data-folder="starred" class="folder"><svg><use href="#i-star"/></svg><span>Starred</span><span id="starredCount" class="counter"></span></button>
         <button data-folder="sent" class="folder"><svg><use href="#i-send"/></svg><span>Sent</span></button>
@@ -73,7 +79,7 @@
       <div id="accountList" class="account-list"></div>
       <button id="emptyAdd" class="add-account"><svg><use href="#i-plus"/></svg> Connect an account</button>
       <div class="sidebar-bottom">
-        <div id="syncNote" class="sync-note">Local workspace</div>
+        <button id="unpair" class="folder" hidden>Forget this device</button><div id="syncNote" class="sync-note">Local workspace</div>
         <button class="folder" id="manageAccounts"><svg><use href="#i-gear"/></svg><span>Manage accounts</span><svg class="chevron"><use href="#i-chevron"/></svg></button>
         <button class="folder" id="demoToggle"><svg><use href="#i-mail"/></svg><span>Try sample inbox</span></button>
         <div class="privacy"><svg><use href="#i-lock"/></svg><span>Runs on this computer</span></div>
@@ -85,6 +91,7 @@
         <div class="section-kicker" id="accountContext">ALL ACCOUNTS</div>
         <div class="list-heading"><h1 id="folderTitle">Unified inbox</h1><span id="resultCount" class="message-count"></span></div>
         <div class="search-field"><svg><use href="#i-search"/></svg><input id="search" type="search" aria-label="Search messages" placeholder="Search emails…" autocomplete="off"><button class="bare clear-search" id="clearSearch" title="Clear search" aria-label="Clear search" hidden><svg><use href="#i-close"/></svg></button></div>
+        <div id="jobFilters" hidden><select id="jobFilter" aria-label="Filter job correspondence"><option value="">All job mail</option><option value="Due">Follow-up due</option><option>Tracked</option><option>Suggested</option><option>Applied</option><option>Recruiter</option><option>Interview</option><option>Offer</option><option>Closed</option><option>Ignored</option></select><button id="dueOnly"></button></div>
         <div class="list-filter"><div class="filter-group"><button class="filter active" id="filterAll" data-filter="all">All</button><button class="filter" id="filterUnread" data-filter="unread">Unread</button></div><label class="sort-label"><svg><use href="#i-sort"/></svg><select id="sort" aria-label="Sort messages"><option value="newest">Newest</option><option value="priority">Priority first</option><option value="oldest">Oldest</option></select></label></div>
       </div>
       <div class="message-list" id="messages" role="list" aria-live="polite"></div>
@@ -110,6 +117,7 @@
           <button class="icon-button reader-close" id="readerClose" aria-label="Close message" title="Close message"><svg><use href="#i-close"/></svg></button>
         </div>
         <div class="reader-scroll">
+          <button id="trackJob" class="job-shortcut"><svg><use href="#i-case"/></svg><span>Track job</span></button>
           <div id="readerProvider" class="reader-provider"></div>
           <h2 id="readerSubject" class="reader-subject"></h2>
           <div class="sender-info">
@@ -213,6 +221,19 @@
     </form>
   </dialog>
 
+  <dialog id="jobEditor"><form id="jobForm">
+    <div class="dialog-header"><h2>Job correspondence</h2><button class="icon-button close-dialog" type="button" aria-label="Close"><svg><use href="#i-close"/></svg></button></div>
+    <div class="dialog-body job-fields">
+      <strong id="jobSubject"></strong><span id="jobContext"></span>
+      <label>Company and role<input id="jobRole" maxlength="150" placeholder="Company � Position"></label>
+      <label>Stage<select id="jobStage"><option>Applied</option><option>Recruiter</option><option>Interview</option><option>Offer</option><option>Closed</option></select></label>
+      <label>Follow up on<input type="date" id="jobDate"></label>
+      <label>Notes<textarea id="jobNotes" rows="4" maxlength="2000" placeholder="Next steps, contact, interview details"></textarea></label>
+      <span id="jobError" role="alert"></span>
+    </div>
+    <div class="dialog-footer"><button type="button" id="jobIgnore">Dismiss</button><button type="button" id="jobRemove">Stop tracking</button><button class="primary" id="jobSave">Save</button></div>
+  </form></dialog>
+  <dialog id="pairDialog"><form id="pairForm"><div class="dialog-header"><h2>Pair Harbor Mail</h2></div><div class="dialog-body job-fields"><p>Enter the private pairing key shown by Launch with Phone on your PC.</p><label>Pairing key<input type="password" id="pairKey" required autocomplete="off"></label><span id="pairError" role="alert"></span></div><div class="dialog-footer"><button class="primary">Open inbox</button></div></form></dialog>
   <div id="toast" class="toast" role="status" hidden></div>
 </body>
 </html>

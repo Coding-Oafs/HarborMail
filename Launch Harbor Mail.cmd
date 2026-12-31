@@ -6,6 +6,8 @@ echo Starting Harbor Mail...
 echo Keep this window open while using the client.
 echo.
 
+set "MODE="
+if /i "%~1"=="phone" set "MODE=--phone"
 rem Check for a usable Python version (not just a Windows Store alias).
 where py >nul 2>&1
 if not errorlevel 1 (
@@ -27,15 +29,15 @@ pause
 exit /b 1
 
 :launch_py
-py -3 "%~dp0app.py" --data-dir "%~dp0.maildata"
+py -3 "%~dp0app.py" --data-dir "%~dp0.maildata" %MODE%
 goto done
 
 :launch_conda
-"%USERPROFILE%\anaconda3\python.exe" "%~dp0app.py" --data-dir "%~dp0.maildata"
+"%USERPROFILE%\anaconda3\python.exe" "%~dp0app.py" --data-dir "%~dp0.maildata" %MODE%
 goto done
 
 :launch_path
-python "%~dp0app.py" --data-dir "%~dp0.maildata"
+python "%~dp0app.py" --data-dir "%~dp0.maildata" %MODE%
 
 :done
 if errorlevel 1 (

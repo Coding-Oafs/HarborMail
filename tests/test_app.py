@@ -163,6 +163,47 @@ class AppTests(unittest.TestCase):
         self.assertEqual(state['messages'][0]['id'],'live-test')
         self.assertNotIn('password',self.vault.data['accounts'][id])
         self.assertNotIn('fixture-refresh',json.dumps(state))
+    def test_job_retention(self):
+        self.api('/api/accounts',{'provider':'icloud','email':'tester@example.org','password':'fixture'})
+        ident=self.api('/api/state')['accounts'][0]['id']
+        self.service.sync_one(ident)
+        self.api('/api/job',dict(id='live-test',role='GIS analyst',stage='Interview',due='2027-01-10',notes='Prepare maps'))
+        self.assertNotIn(b'Prepare maps',self.vault.path.read_bytes())
+        other=MailService(Vault(self.temp.name),FakeProvider,start_worker=False)
+        self.assertEqual(other.state()['jobs']['live-test']['notes'],'Prepare maps')
+        self.vault.data['cache'][ident]=[]
+        self.assertNotIn('_uid',self.api('/api/state')['jobs']['live-test']['summary'])
+        self.api('/api/job',dict(id='live-test',stage='Offer'))
+        self.assertEqual(self.service.state()['jobs']['live-test']['stage'],'Offer')
+        self.api('/api/demo',{'enabled':True})
+        self.assertEqual(self.service.state()['jobs'],{})
+        self.api('/api/demo',{'enabled':False})
+        self.service.remove_account(ident)
+        self.assertEqual(self.service.state()['jobs'],{})
+
+    def test_private_phone(self):
+        from phone import identity
+        config=identity({'Self':{'DNSName':'pc.net.ts.net.','UserID':2},'User':{'2':{'LoginName':'demo@example.org'}},'BackendState':'Running'})
+        self.server.mobile=config
+        base=self.server.base_url
+        self.server.base_url='https://'+config['host']
+        headers={'Host':config['host'],'Tailscale-User-Login':config['login']}
+        def remote(path,headers,token=True,body=None):
+            hdr={'Content-Type':'application/json',**headers}
+            if token: hdr['X-Harbor-Token']=self.server.token
+            req=urllib.request.Request(base+path,headers=hdr,data=None if body is None else json.dumps(body).encode())
+            with urllib.request.urlopen(req,timeout=3) as result: return result.read()
+        self.assertIn(b'accounts',remote('/api/state',headers))
+        self.assertIn(b'jobs.js',remote('/',headers,False))
+        self.service.set_demo(True)
+        remote('/api/job',{**headers,'Origin':self.server.base_url},True,dict(stage='Interview',id='demo-0'))
+        for args in [('/api/state',headers,False),('/api/state',{**headers,'Host':'wrong'}),
+                     ('/api/state',{**headers,'Tailscale-User-Login':'other'}),('/api/accounts',headers),
+                     ('/api/job',headers,True,{}),('/api/job',{**headers,'Origin':'https://untrusted.test'},True,{})]:
+            with self.assertRaises(urllib.error.HTTPError) as err: remote(*args)
+            self.assertEqual(err.exception.code,403)
+            err.exception.close()
+
     def test_validation(self):
         with self.assertRaises(UserError): account_input({'provider':'gmail','email':'mail@example.org','password':'regular-password'})
         with self.assertRaises(UserError): account_input({'provider':'proton','email':'mail@example.org','password':'pw','bridge_cert':'PRIVATE KEY'})

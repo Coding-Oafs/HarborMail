@@ -7,7 +7,7 @@ const messages=[{id:"gmail-a",account_id:"gmail",subject:"A",snippet:"Preview A"
 const calls=[];
 const context=vm.createContext({
   console,AbortController,setTimeout,clearTimeout,Map,Date,
-  document:{body:{classList:{add(){},remove(){}}}},
+  document:{querySelector(){return null},body:{classList:{add(){},remove(){}}}},
   getMessage:id=>messages.find(m=>m.id===id),renderMessages(){},renderReader(){},doAction(){},
   api:(path,{signal})=>new Promise((resolve,reject)=>{
     const call={path,signal,resolve,reject};calls.push(call);
