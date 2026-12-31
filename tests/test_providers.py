@@ -1,5 +1,6 @@
 import base64
 import hashlib
+import imaplib
 import json
 import unittest
 from contextlib import contextmanager
@@ -11,10 +12,57 @@ import providers
 
 def account(provider, **kw):
     return {"id": "test-account", "email": "a@example.org", "label": "Test", "provider": provider,
-            "auth": "password", "password": "example", **kw}
+            "auth": "password", "password": "abcdefghijklmnop" if provider == "gmail" else "example", **kw}
 
 
 class ProviderTests(unittest.TestCase):
+    def test_gmail_app_password_normalizes_pasted_groupings(self):
+        self.assertEqual(providers.normalize_gmail_app_password("abcd\u00a0efgh\tijkl\u200bm n o p\ufeff"), "abcdefghijklmnop")
+        for invalid in ("short-example", "abcdefghijklmnopq", "abcdefghijklmno!", "abcdefghijklmnñp"):
+            with self.assertRaises(providers.ProviderAuthError) as exc:
+                providers.normalize_gmail_app_password(invalid)
+            self.assertNotIn(invalid, str(exc.exception))
+
+    def test_gmail_prefers_advertised_sasl_plain(self):
+        class Conn:
+            capabilities = ("IMAP4REV1", "AUTH=PLAIN")
+            def authenticate(self, mechanism, respond):
+                self.mechanism = mechanism
+                self.response = respond(b"")
+                self.next_response = respond(b"")
+            def login(self, username, password): self.login_args = (username, password)
+        adapter = providers.create_adapter(account("gmail", password="abcd efgh\u00a0ijkl mnop"))
+        conn = Conn()
+        adapter._imap_login(conn)
+        self.assertEqual((conn.mechanism, conn.response, conn.next_response), ("PLAIN", b"\x00a@example.org\x00abcdefghijklmnop", b""))
+        self.assertFalse(hasattr(conn, "login_args"))
+        conn.capabilities = ("IMAP4REV1",)
+        adapter._imap_login(conn)
+        self.assertEqual(conn.login_args, ("a@example.org", "abcdefghijklmnop"))
+        conn.capabilities = ("IMAP4REV1", "LOGINDISABLED")
+        with self.assertRaisesRegex(providers.ProviderAuthError, "Google OAuth"):
+            adapter._imap_login(conn)
+
+    def test_gmail_auth_rejection_safe_diagnostics_no_retry(self):
+        adapter = providers.create_adapter(account("gmail"))
+        class Conn:
+            capabilities = ("AUTH=PLAIN",)
+            attempts = 0
+            def authenticate(self, *a):
+                self.attempts += 1
+                raise imaplib.IMAP4.error("[AUTHENTICATIONFAILED] invalid credentials PRIVATE_FIXTURE")
+            def login(self, *a): self.attempts += 1
+            def logout(self): pass
+        conn = Conn()
+        with patch("providers.imaplib.IMAP4_SSL", return_value=conn):
+            with self.assertRaisesRegex(providers.ProviderAuthError, "AUTHENTICATIONFAILED") as exc:
+                with adapter._imap(): pass
+        self.assertEqual(conn.attempts, 1)
+        self.assertNotIn("PRIVATE_FIXTURE", str(exc.exception))
+        self.assertIn("browser security check", str(providers.gmail_auth_error("[ALERT] Please log in via your web browser")))
+        self.assertIn("app-specific password", str(providers.gmail_auth_error("[ALERT] Application-specific password required")))
+        self.assertIn("OAuth authorization", str(providers.gmail_auth_error("[AUTHENTICATIONFAILED]", True)))
+
     def test_transports(self):
         self.assertEqual(providers.create_adapter(account("gmail")).imap_host, "imap.gmail.com")
         self.assertEqual(providers.create_adapter(account("icloud")).smtp_host, "smtp.mail.me.com")

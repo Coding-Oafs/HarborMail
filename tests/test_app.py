@@ -5,9 +5,11 @@ import unittest
 import urllib.request
 import urllib.error
 from pathlib import Path
+from unittest.mock import patch
 
 from app import MailService, account_input, compose_input, make_server, UserError
 from vault import Vault, protect
+from providers import ProviderAuthError
 
 
 class FakeProvider:
@@ -68,7 +70,7 @@ class AppTests(unittest.TestCase):
         self.assertIn('no email',result['warning']); self.assertEqual(len(FakeProvider.sent),sent)
         self.api('/api/demo',{'enabled':False}); self.assertEqual(self.api('/api/state')['messages'],[])
     def test_sync_read_action_send_attachment(self):
-        self.api('/api/accounts',{'provider':'gmail','email':'test@example.org','auth':'password','password':'app-pass'})
+        self.api('/api/accounts',{'provider':'gmail','email':'test@example.org','auth':'password','password':'abcd efgh ijkl mnop'})
         account=self.api('/api/state')['accounts'][0]
         self.service.sync_one(account['id'])
         state=self.api('/api/state'); self.assertEqual(state['accounts'][0]['status'],'connected')
@@ -83,7 +85,55 @@ class AppTests(unittest.TestCase):
         self.assertEqual(self.api('/api/state')['messages'],[])
         self.api('/api/accounts?id='+account['id'],method='DELETE')
         self.assertEqual(self.api('/api/state')['accounts'],[])
+    def test_gmail_reconnect_preserves_account_and_cache(self):
+        self.api('/api/accounts',{'provider':'gmail','email':'test@example.org','password':'abcd efgh ijkl mnop'})
+        account=self.api('/api/state')['accounts'][0]
+        self.service.sync_one(account['id'])
+        self.api('/api/accounts/reconnect',{'id':account['id'],'auth':'password','email':'different@example.org','password':'qrst\u00a0uvwx yzab cdef'})
+        state=self.api('/api/state')
+        self.assertEqual(len(state['accounts']),1)
+        self.assertEqual(state['accounts'][0]['id'],account['id'])
+        self.assertEqual(state['accounts'][0]['email'],'test@example.org')
+        self.assertEqual(state['messages'][0]['id'],'live-test')
+        self.assertNotIn('qrstuvwxyzabcdef',json.dumps(state))
+        self.assertEqual(self.vault.data['accounts'][account['id']]['password'],'qrstuvwxyzabcdef')
+        self.assertNotIn('_reconnect',self.vault.data['accounts'][account['id']])
+    def test_auth_rejection_paused_until_manual_refresh_or_reconnect(self):
+        calls=[]
+        class Rejected(FakeProvider):
+            def sync(self):
+                calls.append('attempt')
+                raise ProviderAuthError('Gmail requires reconnect.')
+        self.service.adapter_factory=Rejected
+        self.api('/api/accounts',{'provider':'gmail','email':'test@example.org','password':'abcdefghijklmnop'})
+        id=self.api('/api/state')['accounts'][0]['id']
+        self.service.sync_one(id);self.service.sync_one(id)
+        self.assertEqual(len(calls),1)
+        self.assertEqual(self.api('/api/state')['accounts'][0]['error'],'Gmail requires reconnect.')
+        self.api('/api/sync',{});self.service.sync_one(id)
+        self.assertEqual(len(calls),2)
+        self.service.adapter_factory=FakeProvider
+        self.api('/api/accounts/reconnect',{'id':id,'auth':'password','password':'qrstuvwxyzabcdef'})
+        self.service.sync_one(id)
+        self.assertEqual(self.api('/api/state')['accounts'][0]['status'],'connected')
+    def test_gmail_reconnect_switches_to_oauth_only_after_consent(self):
+        self.api('/api/accounts',{'provider':'gmail','email':'test@example.org','password':'abcdefghijklmnop'})
+        id=self.api('/api/state')['accounts'][0]['id']
+        self.service.sync_one(id)
+        result=self.api('/api/accounts/reconnect',{'id':id,'auth':'oauth','client_id':'fixture','client_secret':'fixture-secret'})
+        self.assertEqual(self.api('/api/state')['accounts'][0]['auth'],'password')
+        self.assertEqual(self.vault.data['accounts'][id]['password'],'abcdefghijklmnop')
+        with patch('oauth.form_post',return_value={'access_token':'fixture-access','refresh_token':'fixture-refresh','expires_in':3600}):
+            self.assertTrue(self.service.auth.google_callback({'state':[result['pending_id']],'code':['fixture-code']}))
+        state=self.api('/api/state')
+        self.assertEqual(len(state['accounts']),1)
+        self.assertEqual(state['accounts'][0]['id'],id)
+        self.assertEqual(state['accounts'][0]['auth'],'oauth')
+        self.assertEqual(state['messages'][0]['id'],'live-test')
+        self.assertNotIn('password',self.vault.data['accounts'][id])
+        self.assertNotIn('fixture-refresh',json.dumps(state))
     def test_validation(self):
+        with self.assertRaises(UserError): account_input({'provider':'gmail','email':'mail@example.org','password':'regular-password'})
         with self.assertRaises(UserError): account_input({'provider':'proton','email':'mail@example.org','password':'pw','bridge_cert':'PRIVATE KEY'})
         with self.assertRaises(UserError): compose_input({'to':'invalid','body':'x'})
         with self.assertRaises(UserError): compose_input({'to':'a@example.org\nBcc: evil@example.org','body':'x'})

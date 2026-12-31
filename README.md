@@ -30,6 +30,8 @@ There are two options:
 
 Harbor Mail uses Gmail's secure IMAP and SMTP endpoints; you do not need to enter server names manually.
 
+**If Gmail rejects the IMAP login:** Restart Harbor Mail after an application update and use Refresh to retry. In Settings → Connected accounts, select **Reconnect** next to Gmail. Your account and cached messages remain in place. Check the active Google account at [App passwords](https://myaccount.google.com/apppasswords), generate a fresh password for that exact mailbox, and paste all 16 characters (copied spaces are accepted). Review [Recent security activity](https://myaccount.google.com/notifications) if prompted by Google; confirm only sign-in attempts you recognize. Personal Gmail accounts no longer need an IMAP enable switch. If a correctly generated new app password is still rejected, select Google OAuth in the reconnect dialog and follow the OAuth setup above. Harbor Mail pauses automatic retries after an authentication rejection; Refresh or Reconnect explicitly retries the login. It never displays or logs raw provider authentication responses or passwords.
+
 ### iCloud Mail
 
 1. Sign in to [Apple Account](https://account.apple.com/).
@@ -100,7 +102,7 @@ For an existing backup, inspect its URL, visibility, and branch history before p
 
 ## Validation status
 
-The app is intended for local, dependency-free execution. The Windows DPAPI vault, local HTTP API, sample inbox and mock mail-provider actions, TLS pinning, MIME parsing, OAuth PKCE state/refresh, and outgoing message construction passed 16 automated tests. JavaScript syntax and HTML element references were checked. The local HTTP server started, but the available sandbox could not run a graphical browser for a complete visual test. Real provider authentication and send/receive verification are only possible after you connect your own accounts and intentionally send a test message. See DEV_PLAN.md for scope.
+The app is intended for local, dependency-free execution. The Windows DPAPI vault, local HTTP API, sample inbox and mock mail-provider actions, TLS pinning, MIME parsing, OAuth PKCE state/refresh, outgoing message construction, Gmail app-password handling and in-place reconnect passed automated tests. JavaScript syntax and HTML element references were checked. The local HTTP server started, but the available sandbox could not run a graphical browser for a complete visual test. Real provider authentication and send/receive verification are only possible after you connect your own accounts and intentionally send a test message. See DEV_PLAN.md for scope.
 
 Run the offline tests from the HarborMail folder using Python 3.11 or later:
 

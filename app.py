@@ -20,7 +20,7 @@ from pathlib import Path
 
 from oauth import AuthManager, OAuthError, refresh
 from vault import Vault
-from providers import ProviderError
+from providers import ProviderError, ProviderAuthError, normalize_gmail_app_password
 
 ROOT = Path(__file__).resolve().parent
 SYNC_INTERVAL = 45
@@ -76,7 +76,9 @@ def account_input(payload):
         if provider == 'gmail': account['client_secret'] = str(payload.get('client_secret','')).strip()
     else:
         password = str(payload.get('password') or '').strip()
-        if provider == 'gmail': password = password.replace(' ','')
+        if provider == 'gmail':
+            try: password = normalize_gmail_app_password(password)
+            except ProviderAuthError as exc: raise UserError(str(exc)) from None
         if not password: raise UserError('Enter the app-specific or Bridge password, not your normal account password.')
         account['password'] = password
     if provider == 'icloud':
@@ -149,6 +151,7 @@ class MailService:
         self.adapter_factory = adapter_factory
         self.status = {}
         self.account_locks = {}
+        self.auth_paused = set()
         self.demo_accounts,self.demo_messages = demo_data()
         self.auth = AuthManager(self.add_account)
         self.wake = threading.Event()
@@ -157,13 +160,40 @@ class MailService:
             threading.Thread(target=self.worker,daemon=True).start()
 
     def add_account(self, account):
+        account = copy.deepcopy(account)
+        reconnect = account.pop('_reconnect', False)
+        id = account['id']
+        with self.lock_for(id):
+            with self.vault.lock:
+                accounts = self.vault.data['accounts']
+                previous = accounts.get(id)
+                if reconnect:
+                    if not previous or previous['provider'] != 'gmail' or account['provider'] != 'gmail' or previous['email'].casefold() != account['email'].casefold():
+                        raise UserError('The original Gmail account is no longer available. Add it again.')
+                    if previous.get('last_sync'): account['last_sync'] = previous['last_sync']
+                elif previous or any(a['email'].casefold()==account['email'].casefold() and a['provider']==account['provider'] for a in accounts.values()):
+                    raise UserError('That account is already connected. Use Reconnect (Gmail) or remove it before re-authorizing.')
+                accounts[id] = account
+                self.vault.data['demo'] = False
+                self.auth_paused.discard(id)
+                self.status[id] = {'status':'connecting'}
+                self.vault.save()
+        self.wake.set()
+
+    def reconnect_input(self, payload):
+        """Retain account identity/cache after an explicit Gmail reauthorization."""
+        id = str(payload.get('id', ''))
         with self.vault.lock:
-            if any(a['email'].casefold()==account['email'].casefold() and a['provider']==account['provider'] for a in self.vault.data['accounts'].values()):
-                raise UserError('That account is already connected. Remove it before re-authorizing.')
-            self.vault.data['accounts'][account['id']] = account
-            self.vault.data['demo'] = False
-            self.status[account['id']] = {'status':'connecting'}
-            self.vault.save()
+            previous = self.vault.data['accounts'].get(id)
+            if not previous or previous['provider'] != 'gmail':
+                raise UserError('This Gmail account is no longer available.')
+            account = account_input({**payload, 'provider':'gmail', 'email':previous['email'], 'label':payload.get('label') or previous['label']})
+        account.update(id=id, _reconnect=True)
+        return account
+
+    def request_sync(self):
+        """Explicit Refresh permits one new authentication attempt."""
+        with self.vault.lock: self.auth_paused.clear()
         self.wake.set()
 
     def remove_account(self, id):
@@ -172,6 +202,7 @@ class MailService:
             self.vault.data['accounts'].pop(id)
             self.vault.data['cache'].pop(id,None)
             self.status.pop(id,None)
+            self.auth_paused.discard(id)
             self.vault.save()
 
     def lock_for(self,id):
@@ -192,7 +223,7 @@ class MailService:
     def sync_one(self,id):
         with self.lock_for(id):
             with self.vault.lock:
-                if id not in self.vault.data['accounts']: return
+                if id not in self.vault.data['accounts'] or id in self.auth_paused: return
                 self.status[id] = {**self.status.get(id,{}),'status':'syncing','error':''}
             try:
                 result = self.adapter(id).sync()
@@ -206,6 +237,10 @@ class MailService:
             except Exception as exc:
                 with self.vault.lock:
                     if id in self.vault.data['accounts']:
+                        # A rejected password should not be tried every 45 seconds.
+                        # Wait for explicit Refresh or Reconnect, rather than
+                        # repeatedly triggering the provider's security controls.
+                        if isinstance(exc, ProviderAuthError): self.auth_paused.add(id)
                         self.status[id] = {**self.status.get(id,{}),'status':'error','error':summarize_error(exc)}
 
     def worker(self):
@@ -367,11 +402,11 @@ class Handler(BaseHTTPRequestHandler):
             return self.respond(200,{'ok':True})
         elif method=='POST':
             body=self.read_json()
-            if path=='/api/accounts':
-                account=account_input(body)
+            if path in ('/api/accounts','/api/accounts/reconnect'):
+                account=service.reconnect_input(body) if path.endswith('/reconnect') else account_input(body)
                 if account['auth']=='oauth': return self.respond(200,service.auth.begin(account,self.server.base_url))
                 service.add_account(account)
-            elif path=='/api/sync': service.wake.set()
+            elif path=='/api/sync': service.request_sync()
             elif path=='/api/demo': service.set_demo(body.get('enabled'))
             elif path=='/api/action': service.action(str(body.get('id','')),body.get('action'),body.get('value'))
             elif path=='/api/send': return self.respond(200,{'ok':True,'warning':service.send(body)})

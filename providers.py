@@ -34,6 +34,31 @@ class ProviderAuthError(ProviderError):
     """Authorization was rejected; credentials may need replacing or refreshing."""
 
 
+def normalize_gmail_app_password(value):
+    """Google displays its 16-character app password in groups of four."""
+    # Copying the code from a browser can include non-breaking spaces or invisible
+    # formatting characters. Remove those, never print or return the input on error.
+    password = re.sub(r"[\s\u200b\u200c\u200d\ufeff]+", "", str(value or ""))
+    if not re.fullmatch(r"[A-Za-z0-9]{16}", password):
+        raise ProviderAuthError("Gmail app passwords must contain 16 characters. Paste the complete app password generated for this Google account, not your regular password.")
+    return password
+
+
+def gmail_auth_error(error, oauth=False, protocol="IMAP"):
+    """Translate known Google response markers; never show raw server text."""
+    reason = str(error).lower()
+    if "web browser" in reason or "webloginrequired" in reason or "browser sign-in" in reason or "suspicious" in reason:
+        return ProviderAuthError("Google requires a browser security check. Review your Google Account's recent security activity, confirm any attempt you recognize, then Refresh or Reconnect Harbor Mail.")
+    if "application-specific password" in reason or "app password required" in reason:
+        return ProviderAuthError("Google requires an app-specific password for this login. Use a newly generated 16-character app password for this exact mailbox, or select Google OAuth when reconnecting.")
+    if "logindisabled" in reason or "oauth" in reason and "required" in reason:
+        return ProviderAuthError("Google requires OAuth for this connection. Select Google OAuth when reconnecting this Gmail account.")
+    if oauth:
+        return ProviderAuthError(f"Google rejected the {protocol} OAuth authorization. Reconnect with Google OAuth and confirm that you select the matching Gmail account.")
+    marker = " (AUTHENTICATIONFAILED)" if "authenticationfailed" in reason else ""
+    return ProviderAuthError(f"Google rejected the {protocol} app-password login{marker}. Verify it was generated under this Gmail account, then use Reconnect with a fresh app password. If it is still rejected, use Google OAuth.")
+
+
 LIMITS = {"inbox": 80, "sent": 60, "archive": 60, "trash": 40}
 MAX_MESSAGE = 32 * 1024 * 1024
 MAX_UPLOAD = 20 * 1024 * 1024
@@ -358,9 +383,11 @@ class IMAPAdapter:
 
     def _password(self):
         pw = str(self.account.get("password") or "")
+        if self.provider == "gmail":
+            return normalize_gmail_app_password(pw)
         if not pw:
             raise ProviderAuthError("Enter an app-specific password or reconnect this account.")
-        return pw.replace(" ", "") if self.provider == "gmail" else pw
+        return pw
 
     def _token(self):
         token = str(self.account.get("access_token") or "")
@@ -376,6 +403,20 @@ class IMAPAdapter:
             token = f"user={self.email}\x01auth=Bearer {self._token()}\x01\x01".encode()
             replies = iter((token,))
             conn.authenticate("XOAUTH2", lambda _: next(replies, b""))
+        elif self.provider == "gmail":
+            # Prefer the server-advertised SASL mechanism over IMAP LOGIN. Both
+            # run inside verified TLS; never retry a rejected password with a
+            # second mechanism, as that creates additional failed sign-ins.
+            password = self._password()
+            capabilities = {str(cap).upper() for cap in conn.capabilities}
+            if "AUTH=PLAIN" in capabilities:
+                response = ("\x00" + self.email + "\x00" + password).encode("utf-8")
+                replies = iter((response,))
+                conn.authenticate("PLAIN", lambda _: next(replies, b""))
+            elif "LOGINDISABLED" not in capabilities:
+                conn.login(self.email, password)
+            else:
+                raise ProviderAuthError("Google has disabled password login for this connection. Select Google OAuth when reconnecting.")
         else:
             name = self.account.get("imap_username") or self.account.get("username")
             if name:
@@ -410,7 +451,11 @@ class IMAPAdapter:
                 _pin_socket(conn.sock, self.pin)
             try:
                 self._imap_login(conn)
-            except imaplib.IMAP4.error:
+            except imaplib.IMAP4.abort:
+                raise ProviderError("The IMAP connection closed during authentication. Check connectivity and refresh.") from None
+            except imaplib.IMAP4.error as exc:
+                if self.provider == "gmail":
+                    raise gmail_auth_error(exc, self._oauth()) from None
                 raise ProviderAuthError("Mail provider rejected the IMAP login. Check the account settings or reconnect.") from None
             # Some providers only advertise their extension capabilities after
             # authentication (e.g. UID MOVE and Gmail's label extensions).
@@ -461,7 +506,9 @@ class IMAPAdapter:
             yield conn
         except ProviderError:
             raise
-        except smtplib.SMTPAuthenticationError:
+        except smtplib.SMTPAuthenticationError as exc:
+            if self.provider == "gmail":
+                raise gmail_auth_error(exc, self._oauth(), "SMTP") from None
             raise ProviderAuthError("Mail provider rejected the SMTP login. Check the account settings or reconnect.") from None
         except ssl.SSLError:
             raise ProviderError("The SMTP TLS connection failed certificate verification.") from None

@@ -7,7 +7,7 @@ const state = {accounts:[],messages:[],demo:false,last_sync:null};
 let selectedAccount="",folder="inbox",filter="all",query="",order="newest";
 let selectedId="",detail=null,loadingDetail=false,readSequence=0;
 let refreshPromise=null,toastTimer=null,replyId="",composeFiles=[];
-let currentProvider="gmail",pendingAuth=null,authTimer=null,connected=false;
+let currentProvider="gmail",pendingAuth=null,authTimer=null,connected=false,reconnectId="";
 let token="";
 try {
   const fragment = new URLSearchParams(location.hash.slice(1));
@@ -203,7 +203,12 @@ function renderSettingsAccounts(){
     const info=el("div","settings-details");const status=state.demo?"Demo":a.status||"Configured";
     info.append(el("strong","",accountName(a)),el("span","",a.email),el("span","",String(status)+(a.last_sync?" · "+relativeTime(a.last_sync):"")));
     if(a.error)info.append(el("span","err",a.error));row.append(info);
-    if(!state.demo)row.append(button("disconnect","Disconnect "+a.email,null,()=>removeAccount(a),"Disconnect"));list.append(row);
+    if(!state.demo){
+      const actions=el("div","account-actions");
+      if(a.provider==="gmail")actions.append(button("reconnect","Reconnect "+a.email,null,()=>openAccount("gmail",a),"Reconnect"));
+      actions.append(button("disconnect","Disconnect "+a.email,null,()=>removeAccount(a),"Disconnect"));row.append(actions);
+    }
+    list.append(row);
   }
 }
 function renderAll(resetScroll=false){
@@ -292,18 +297,22 @@ function updateProvider(){
   $("bridgeCert").required=proton;$("bridgeImapPort").required=proton;$("bridgeSmtpPort").required=proton;
   $("passwordLabel").textContent=proton?"Proton Bridge password":"App-specific password";
   $("clientIdLabel").textContent=outlook?"Microsoft application (client) ID":"Google OAuth client ID";
-  $("connectSubmit").textContent=oauth?"Continue to sign-in":"Connect account";
-  $("accountPassword").placeholder=proton?"Copy the Bridge-generated password":"Enter the app password";
+  $("connectSubmit").textContent=oauth?"Continue to sign-in":reconnectId?"Update connection":"Connect account";
+  $("accountPassword").placeholder=proton?"Copy the Bridge-generated password":gmail?"Paste all 16 characters":"Enter the app password";
   if(gmail&&oauth)writeGuide("Use your own Google Cloud Desktop OAuth client ID and secret. Add your Gmail account as a test user if required. You’ll authorize Harbor Mail in your browser.","Google Cloud credentials","https://console.cloud.google.com/apis/credentials");
-  else if(gmail)writeGuide("Enable 2-Step Verification on your Google account, then generate an app password for Harbor Mail. Do not use your regular Gmail password. Some managed accounts may require OAuth instead.","Google app passwords","https://myaccount.google.com/apppasswords");
+  else if(gmail)writeGuide("Open Google app passwords while signed into this exact Gmail account. Generate a new 16-character app password for Harbor Mail, then paste the entire code (spaces are fine). Do not use your regular password. If Google rejects a fresh app password, select Google OAuth instead.","Google app passwords","https://myaccount.google.com/apppasswords");
   else if(provider==="icloud")writeGuide("Sign in to your Apple Account, generate an app-specific password, and paste it here. If authentication fails, try your full iCloud email as the IMAP username.","Apple Account","https://account.apple.com/");
   else if(outlook)writeGuide("Register a Microsoft identity application that supports your account type. Enable public-client flows and delegated Microsoft Graph Mail.ReadWrite and Mail.Send permissions; copy the application (client) ID. You’ll sign in using a device verification code.","App registrations","https://entra.microsoft.com/#view/Microsoft_AAD_RegisteredApps/ApplicationsListBlade");
   else writeGuide("Install and sign in to Proton Mail Bridge (included with eligible paid plans), keep it running, then copy its displayed IMAP/SMTP settings. Export the Bridge public TLS certificate for a trusted local connection.","Proton Mail Bridge","https://proton.me/mail/bridge");
 }
-function openAccount(provider="gmail"){
+function openAccount(provider="gmail",existing=null){
   if(state.demo){showToast("Exit the sample inbox before connecting real accounts.");return}
   if($("settingsDialog").open)$("settingsDialog").close();
-  $("accountForm").reset();currentProvider=provider;showInline($("accountError"));updateProvider();closeMobileMenu();
+  $("accountForm").reset();resetSecrets();currentProvider=provider;reconnectId=existing?.id||"";
+  $("accountDialogTitle").textContent=existing?"Reconnect Gmail":"Connect your account";
+  $("providerPicker").hidden=!!existing;$("accountEmail").readOnly=!!existing;
+  if(existing){$("accountEmail").value=existing.email;$("accountLabel").value=existing.label||"";$("accountAuth").value=existing.auth==="oauth"?"oauth":"password"}
+  showInline($("accountError"));updateProvider();closeMobileMenu();
   if(!$("accountDialog").open)$("accountDialog").showModal();
 }
 function resetSecrets(){$("accountPassword").value="";$("accountClientSecret").value="";$("bridgeCert").value=""}
@@ -312,6 +321,7 @@ async function submitAccount(e){
   const outlook=currentProvider==="outlook",proton=currentProvider==="proton";
   const auth=outlook||(currentProvider==="gmail"&&$("accountAuth").value==="oauth")?"oauth":"password";
   const payload={provider:currentProvider,email:$("accountEmail").value.trim(),label:$("accountLabel").value.trim(),auth};
+  const replacing=!!reconnectId;if(replacing)payload.id=reconnectId;
   if(auth==="oauth"){payload.client_id=$("accountClientId").value.trim();if(!outlook)payload.client_secret=$("accountClientSecret").value.trim()}
   else{
     payload.password=$("accountPassword").value.trim();if(currentProvider==="icloud"||proton)payload.imap_username=$("accountUsername").value.trim();
@@ -322,9 +332,9 @@ async function submitAccount(e){
   }
   setBusy($("connectSubmit"),true);showInline($("accountError"));
   try{
-    const result=await api("/api/accounts",{method:"POST",body:payload});if(result?.error)throw new Error(result.error);
+    const result=await api(replacing?"/api/accounts/reconnect":"/api/accounts",{method:"POST",body:payload});if(result?.error)throw new Error(result.error);
     resetSecrets();$("accountDialog").close();
-    if(result.pending_id)openAuthFlow(result);else{await refreshState();showToast("Account configured. Initial sync may take a moment.")}
+    if(result.pending_id)openAuthFlow(result);else{await refreshState();showToast(replacing?"Connection updated. Gmail will sync again shortly.":"Account configured. Initial sync may take a moment.")}
   }catch(err){showInline($("accountError"),err.message)}finally{setBusy($("connectSubmit"),false)}
 }
 function openAuthFlow(result){
@@ -392,7 +402,7 @@ async function submitCompose(e){
 
 document.querySelectorAll("[data-folder]").forEach(b=>b.addEventListener("click",()=>selectFolder(b.dataset.folder)));
 document.querySelectorAll("[data-filter]").forEach(b=>b.addEventListener("click",()=>{filter=b.dataset.filter;renderMessages(true)}));
-document.querySelectorAll("[data-provider]").forEach(b=>b.addEventListener("click",()=>{if(b.dataset.provider!==currentProvider)resetSecrets();currentProvider=b.dataset.provider;showInline($("accountError"));updateProvider()}));
+document.querySelectorAll("[data-provider]").forEach(b=>b.addEventListener("click",()=>{if(reconnectId)return;if(b.dataset.provider!==currentProvider)resetSecrets();currentProvider=b.dataset.provider;showInline($("accountError"));updateProvider()}));
 $("accountAuth").addEventListener("change",()=>{resetSecrets();updateProvider()});
 $("search").addEventListener("input",e=>{query=e.target.value.trim();renderMessages(true)});
 $("clearSearch").addEventListener("click",()=>{query="";$("search").value="";renderMessages(true);$("search").focus()});
