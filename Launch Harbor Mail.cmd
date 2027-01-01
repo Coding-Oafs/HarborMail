@@ -8,6 +8,7 @@ echo.
 
 set "MODE="
 if /i "%~1"=="phone" set "MODE=--phone"
+if /i "%~1"=="startup-phone" set "MODE=--phone --remember-phone"
 rem Check for a usable Python version (not just a Windows Store alias).
 where py >nul 2>&1
 if not errorlevel 1 (

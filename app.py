@@ -549,6 +549,7 @@ def main():
     parser.add_argument('--port',type=int,default=0)
     parser.add_argument('--no-browser',action='store_true')
     parser.add_argument('--phone',action='store_true')
+    parser.add_argument('--remember-phone',action='store_true')
     args=parser.parse_args()
     try:
         vault=Vault(args.data_dir)
@@ -564,13 +565,19 @@ def main():
         print('Harbor Mail is running. Keep this window open to receive new messages.',flush=True)
         print('Open this local address in your browser:',url,flush=True)
         if not args.no_browser: threading.Thread(target=webbrowser.open,args=(url,),daemon=True).start()
+        gateway = None
         if args.phone:
             from phone import start_phone
-            try: start_phone(service,make_server)
+            try: gateway = start_phone(service,make_server,args.remember_phone)
             except Exception as exc: print('Phone mode unavailable:',exc,flush=True)
         try: server.serve_forever()
         except KeyboardInterrupt: pass
-        finally: service.finished.set(); service.wake.set(); server.server_close(); lockfile.close()
+        finally:
+            service.finished.set()
+            service.wake.set()
+            if gateway: gateway.join(timeout=12)
+            server.server_close()
+            lockfile.close()
     except Exception as exc:
         print('Harbor Mail could not start:',str(exc))
         return 1

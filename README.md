@@ -17,10 +17,16 @@ Tracking records are stored per message. Suggestions can be wrong. Dismiss an in
 1. Connect the PC and your phone to [Tailscale](https://tailscale.com/download) with the same personal account. Keep the PC awake and online. Use an untagged PC and enable HTTPS for Serve if prompted. Tailscale HTTPS certificates publish the device DNS name in public certificate transparency logs. Choose a non-sensitive name.
 2. Close any running Harbor Mail terminal. Double-click **Launch with Phone.cmd**. The original launcher stays local-only. Phone mode uses Tailscale Serve in the foreground on HTTPS port 8443. It leaves existing mappings on that port alone. Never use Funnel or a public tunnel for this setup.
 3. Wait for Serve to confirm the private URL. Open that URL directly in Safari, or use the [GitHub Pages launcher](https://coding-oafs.github.io/HarborMail/open/) to navigate there. Check the hostname against your PC. The public site accepts only the address.
-4. From the private page, tap Share, Add to Home Screen, then Add. Open the icon and enter the 20-character pairing key from your PC. The private browser stores it until forgotten or cleared. Restarting the PC app invalidates previous keys. Use **Forget this device** in the sidebar to clear the current browser's key.
+4. From the private page, tap Share, Add to Home Screen, then Add. Open the icon and enter the 20-character pairing key from your PC. The private browser stores it until forgotten or cleared. The regular phone launcher creates a new key on each successful startup. Use **Forget this device** in the sidebar to clear the current browser's key.
 5. Leave the terminal running. Manage account connections on the desktop. If access fails, check that both devices are online with the same Tailscale login, HTTPS and the port are allowed, and that Serve is still running. If Windows denies Tailscale access, open Tailscale on the PC and check its connection before launching again.
 
 GitHub Pages hosts a static launcher and policy. Your PC serves the actual inbox. This setup does not provide offline mail or access while the PC sleeps.
+
+## Recovery after restarting Windows
+
+Run **Configure Phone Startup.cmd** and choose **1** to install a minimized shortcut in your own Startup folder. Choose Yes to start immediately if Harbor Mail is closed. Sign in to Windows after a restart. This mode remembers the pairing key in the encrypted vault for the same Tailscale login and host. Pair once after switching modes. Leave the minimized terminal running. Locking the PC is fine if it remains awake. This is a sign-in shortcut, not a system service.
+
+Both phone modes retry when Tailscale is unavailable or the Serve process exits. Wait up to one minute once Tailscale reconnects. A conflicting route on port 8443 is left untouched. If you accidentally close the terminal, run the Harbor Mail Phone shortcut under shell:startup to preserve pairing. Choose **2** in the setup tool to remove the shortcut. To revoke existing keys, close Harbor Mail, then run **Launch with Phone.cmd** while connected and wait for Serve to start. If your phone is lost, also remove that device from Tailscale.
 
 ## Start Harbor Mail
 
